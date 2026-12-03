@@ -20,7 +20,7 @@ final class Viewer {
     private var chrome: DeviceChrome?
     private var renderer: FrameRenderer
     private let base = Int.random(in: 1...1_000_000_000)
-    private var imageID = 0
+    private var imageID = 0, previousImageID = 0
     private var orientation: DeviceOrientation
     private var displayedOrientation = DeviceOrientation.portrait
     private var transition: ViewTransition?
@@ -58,6 +58,27 @@ final class Viewer {
     private typealias Frame = (pixels: Data, bitmap: Layout, orientation: DeviceOrientation)
     private var sharedFrames = false
     private var transfer: SharedImageUpload?, pendingFrame: Frame?
+    // At most one compressed frame is encoded, written, or awaiting a receipt.
+    // Display notifications coalesce while busy; the next sample reads live pixels.
+    private final class CompressedUpload {
+        let id: Int, started: Double, scale: Double, requestReply: Bool
+        var bytes = 0
+        var packetEnd: UInt64?
+        var written: Double?, reply: Bool?
+        init(id: Int, started: Double, scale: Double, requestReply: Bool) {
+            self.id = id
+            self.started = started
+            self.scale = scale
+            self.requestReply = requestReply
+        }
+    }
+    private var compressed: CompressedUpload?
+    private var compressedSequence = 0
+    private var requestReceipts = true
+    private var lateReceipt: CompressedUpload?
+    private var receiptTimeout = 0.75
+    private var lastScale = 1.0
+    private var encodeFailed = false
     private var pacing = FramePacing()
     private var deferredInput: ArraySlice<InputEvent> = []
     private var awaitingRotatedFrame = false
@@ -76,6 +97,28 @@ final class Viewer {
         renderer = FrameRenderer(chrome: chrome)
         if chrome?.ringerSwitch != nil { chrome?.muted = device.ringerEnabled == false }
     }
+    private enum Redraw { case toolbar, qualityMenu, message, placement, cursor }
+    private var redraws: Set<Redraw> = []
+
+    private func redrawPendingUI() {
+        // While a packet is draining, keep only the latest model state. Image
+        // IDs and caches advance together when the redraw is actually encoded.
+        guard !redraws.isEmpty, Terminal.output?.pending == false else { return }
+        if redraws.contains(.placement), imageID != 0 {
+            if layout.rows > 0 && layout.columns > 0 {
+                Terminal.place(layout, imageID)
+            } else {
+                Terminal.remove(imageID, release: false)
+            }
+        }
+        if redraws.contains(.placement) || redraws.contains(.cursor) { positionCursor() }
+        if redraws.contains(.toolbar) { redrawToolbar() }
+        if redraws.contains(.qualityMenu) { redrawQualityMenu() }
+        if redraws.contains(.message) { redrawMessage() }
+        redraws.removeAll()
+        Terminal.flush()
+    }
+
     private func positionCursor() {
         if let anchor, let (column, row) = layout.cursorCell(anchor) {
             Terminal.write("\(Terminal.esc)[\(row+1);\(column+1)H")
@@ -114,8 +157,12 @@ final class Viewer {
         Terminal.flush()
     }
     private func redrawQualityMenu() {
-        guard let qualityMenu,
-              let pixels = qualityMenu.pixels(selected: quality, hovered: hoveredQuality, theme: toolbarTheme) else { return }
+        guard let qualityMenu else {
+            Terminal.remove(qualityMenuImageID)
+            qualityMenuImageID = 0
+            return
+        }
+        guard let pixels = qualityMenu.pixels(selected: quality, hovered: hoveredQuality, theme: toolbarTheme) else { return }
         let next = qualityMenuImageID == base + 13 ? base + 14 : base + 13
         if Terminal.upload(pixels, qualityMenu.placement, next, replacing: qualityMenuImageID, zIndex: 1) {
             qualityMenuImageID = next
@@ -126,9 +173,7 @@ final class Viewer {
         qualityMenu = nil
         hoveredQuality = nil
         pressedQuality = nil
-        Terminal.remove(qualityMenuImageID)
-        qualityMenuImageID = 0
-        redrawToolbar()
+        redraws.formUnion([.qualityMenu, .toolbar])
     }
     private func redrawMessage() {
         guard let text = connectingMessage ?? message,
@@ -156,9 +201,9 @@ final class Viewer {
         guard theme != toolbarTheme else { return }
         let inkChanged = theme.ink != toolbarTheme.ink
         toolbarTheme = theme
-        redrawToolbar()
-        redrawQualityMenu()
-        if inkChanged { redrawMessage() }
+        redraws.insert(.toolbar)
+        redraws.insert(.qualityMenu)
+        if inkChanged { redraws.insert(.message) }
     }
     private func setHover(_ b: ChromeButton?) {
         guard b !== hover else { return }
@@ -168,7 +213,7 @@ final class Viewer {
     private func setToolbarHover(_ action: ToolbarAction?) {
         guard action != hoveredAction else { return }
         hoveredAction = action
-        redrawToolbar()
+        redraws.insert(.toolbar)
     }
     private func releaseButton() {
         if let b = held {
@@ -182,7 +227,7 @@ final class Viewer {
         setHover(nil)
         if pressed != nil {
             pressed = nil
-            redrawToolbar()
+            redraws.insert(.toolbar)
         }
         if drag {
             device.touch(.leftMouseUp, at: lastTouch)
@@ -198,10 +243,10 @@ final class Viewer {
         releaseTouch()
         let large = abs(size.columns - tty.columns) >= 8 || abs(size.rows - tty.rows) >= 4
         tty = size
-        redrawMessage()
+        redraws.insert(.message)
         if transition != nil, size.viewportRows > 0, size.columns > 0 {
             // The next animation frame fits the new viewport directly.
-            redrawToolbar()
+            redraws.insert(.toolbar)
             return
         }
         target = Layout.fit(tty, source, chrome?.ratio ?? .zero, nativeScreenSize: nativeScreenSize,
@@ -216,22 +261,19 @@ final class Viewer {
                 nextPlacement = animationSince + 1 / 60
             }
             layout = uploaded.placed(in: placement)
-            positionCursor()
-            Terminal.place(layout, imageID)
+            redraws.insert(.placement)
         } else {
             layout = target
-            Terminal.remove(imageID, release: false)
+            redraws.insert(.placement)
         }
-        redrawToolbar()
+        redraws.insert(.toolbar)
     }
     private func advance(_ time: Double) {
         let elapsed = time - animationSince
         let placement = target.placement(from: start, in: tty, progress: elapsed / resizeDuration)
         if placement.box != layout.box {
             layout = uploaded.placed(in: placement)
-            positionCursor()
-            Terminal.place(layout, imageID)
-            Terminal.flush()
+            redraws.insert(.placement)
         }
         nextPlacement = elapsed < resizeDuration ? min(time + 1 / 60, animationSince + resizeDuration) : 0
     }
@@ -298,7 +340,7 @@ final class Viewer {
         statusUntil = now() + 4
         guard text != message || messageImageID == 0 else { return }
         message = text
-        redrawMessage()
+        redraws.insert(.message)
     }
     private func interacted() {
         let time = now()
@@ -327,7 +369,7 @@ final class Viewer {
         case .previewQuality:
             qualityMenu = PreviewQualityMenu(tty)
             hoveredAction = nil
-            redrawQualityMenu()
+            redraws.insert(.qualityMenu)
         case .rotateLeft:
             releaseTouch()
             events.submit({ [device, orientation] in device.orientation(rotateLeftFrom: orientation) }) { [self] next in
@@ -357,7 +399,7 @@ final class Viewer {
             }
         }
         interacted()
-        redrawToolbar()
+        redraws.insert(.toolbar)
     }
     private func mouse(_ button: Int, _ x: Int, _ y: Int, up: Bool) {
         guard tty.columns > 0, tty.rows > 0 else { return }
@@ -372,7 +414,7 @@ final class Viewer {
             let option = qualityMenu.option(column: column, row: row)
             if option != hoveredQuality {
                 hoveredQuality = option
-                redrawQualityMenu()
+                redraws.insert(.qualityMenu)
             }
             guard button & 3 == 0, !moved else { return }
             if up {
@@ -451,13 +493,13 @@ final class Viewer {
             if let hit {
                 guard zoom.allows(hit) else { return }
                 pressed = hit
-                redrawToolbar()
+                redraws.insert(.toolbar)
                 return
             }
         } else if let original = pressed {
             if up || original != hit {
                 pressed = nil
-                if up && hit == original { perform(original) } else { redrawToolbar() }
+                if up && hit == original { perform(original) } else { redraws.insert(.toolbar) }
             }
             return
         } else if !drag {
@@ -476,8 +518,7 @@ final class Viewer {
         }
         if up, possibleTap, glass, layout.box.contains(p), layout.screen.contains(local) {
             anchor = point
-            positionCursor()
-            Terminal.flush()
+            redraws.insert(.cursor)
         }
         let sent = device.touch(up ? .leftMouseUp : moved ? .leftMouseDragged : .leftMouseDown, at: native)
         if !sent && device.family == .watch { status("Watch touch unavailable") }
@@ -538,7 +579,23 @@ final class Viewer {
         switch event {
         case .quit where deferredInput.isEmpty || deferredInput.last == .quit:
             stopping = 1
-        case .graphicsReply(let id, let success): finishUpload(id, success: success)
+        case .graphicsReply(let id, let success):
+            if let compressed, compressed.id == id {
+                compressed.reply = success
+            } else if let lateReceipt, lateReceipt.id == id, let written = lateReceipt.written {
+                requestReceipts = true
+                receiptTimeout = min(5, max(0.75, 2 * (now() - written)))
+                self.lateReceipt = nil
+                if !success && id == imageID {
+                    // Resample even an idle surface. A newer upload in flight is
+                    // still valid and can satisfy the redraw.
+                    lastFrame = nil
+                    pacing.invalidate()
+                    nextFrame = 0
+                }
+            } else {
+                finishUpload(id, success: success)
+            }
         case .paletteChanged: requestPalette()
         case .background(let color): terminalBackground = color
         case .foreground(let color): terminalForeground = color
@@ -600,6 +657,7 @@ final class Viewer {
         layout = shown
         if moved { positionCursor() }
         Terminal.place(shown, id)
+        previousImageID = imageID
         Terminal.remove(imageID)
         Terminal.flush()
         imageID = id
@@ -621,7 +679,50 @@ final class Viewer {
         }
         pendingFrame = nil
     }
-    private func updateFrame(_ time: Double, recovered: Bool, surface: IOSurface) throws {
+    private func encodedFrame() {
+        let packet = events.takePacket()
+        guard let compressed else { return }
+        guard pendingFrame != nil else {
+            self.compressed = nil
+            return
+        }
+        guard let packet, let output = Terminal.output else { encodeFailed = true; return }
+        compressed.bytes = packet.count
+        output.append(packet)
+        compressed.packetEnd = output.enqueuedBytes
+    }
+
+    private func advanceCompressedUpload(at time: Double) throws {
+        guard let upload = compressed, let packetEnd = upload.packetEnd, let output = Terminal.output else { return }
+        if upload.reply == false { throw ViewerError("Terminal rejected the compressed simulator image.") }
+        if upload.written == nil {
+            guard output.writtenBytes >= packetEnd else { return }
+            upload.written = time
+            if let pendingFrame {
+                present(pendingFrame, id: upload.id)
+                lastScale = upload.scale
+                self.pendingFrame = nil
+            } else {
+                Terminal.remove(upload.id)
+                Terminal.flush()
+            }
+        }
+        guard let written = upload.written else { return }
+        if upload.requestReply && upload.reply == nil {
+            // Some terminals display images but never send a success reply.
+            guard time >= written + receiptTimeout else { return }
+            requestReceipts = false
+            lateReceipt = upload
+        }
+        let finished = upload.reply == nil ? written : time
+        pacing.compressedFrame(started: upload.started, finished: finished, bytes: upload.bytes, scale: upload.scale,
+                               acknowledged: upload.reply == true)
+        compressed = nil
+    }
+
+    private static let motionScale = 0.65
+
+    private func updateFrame(_ time: Double, recovered: Bool, surface: IOSurface) {
         guard pacing.shouldRender(surface: IOSurfaceGetID(surface), seed: surface.seed, at: time) else { return }
         let frameStart = now()
         let image = CIImage(ioSurface: surface)
@@ -634,35 +735,68 @@ final class Viewer {
         }
         if let transition, time >= transition.start + transition.duration { self.transition = nil }
         let pose = transition?.sample(at: time) ?? (zoom: CGFloat(zoom.percent), angle: 0)
-        let bitmap = Layout.fit(tty, source, chrome?.ratio ?? .zero, nativeScreenSize: nativeScreenSize,
+        let fullBitmap = Layout.fit(tty, source, chrome?.ratio ?? .zero, nativeScreenSize: nativeScreenSize,
                                 percent: pose.zoom, angle: pose.angle, family: device.family, quality: quality)
         // Keep sampling the transition even when the simulator framebuffer is idle.
         if transition != nil { pacing.invalidate() }
-        guard let pixels = renderer.render(image, in: bitmap, orientation: orientation, active: hover,
-                                           pressed: held != nil, quality: quality)
-        else { return }
+        func motionBitmap() -> Layout {
+            var bitmap = fullBitmap
+            bitmap.raster = CGSize(width: max(1, round(bitmap.raster.width * Self.motionScale)),
+                                   height: max(1, round(bitmap.raster.height * Self.motionScale)))
+            return bitmap
+        }
+        var bitmap = fullBitmap
+        // Check a reduced frame at its previous size before restoring detail.
+        // This distinguishes an idle display from slow but continuous animation.
+        var scale = 1.0
+        if !sharedFrames && pacing.reduceMotionFrames && (lastScale < 1 || pacing.inMotion(at: time)) {
+            scale = Self.motionScale
+            bitmap = motionBitmap()
+        }
+        func render(_ layout: Layout) -> Data? {
+            renderer.render(image, in: layout, orientation: orientation, active: hover, pressed: held != nil, quality: quality)
+        }
+        guard var pixels = render(bitmap) else { return }
+        let comparable = bitmap.raster == uploaded.raster
+        let changed = !comparable || pixels != lastFrame
+        if comparable && changed {
+            pacing.pixelsChanged(at: time)
+            pacing.motion(at: time)
+            // A slow upload may outlast the motion timer. The newly changed
+            // full-size pixels still mark the start of a new burst.
+            if scale == 1 && !sharedFrames && pacing.reduceMotionFrames {
+                scale = Self.motionScale
+                bitmap = motionBitmap()
+                guard let reduced = render(bitmap) else { return }
+                pixels = reduced
+            }
+        }
+        let restore = scale < 1 && !changed && !pacing.inMotion(at: time)
+        if restore {
+            bitmap = fullBitmap
+            scale = 1
+            guard let sharp = render(bitmap) else { return }
+            pixels = sharp
+        }
         let frame: Frame = (pixels, bitmap, orientation)
-        let same = bitmap.raster == uploaded.raster
-        if !same || frame.pixels != lastFrame {
+        if changed || restore {
             let next = imageID == base ? base + 1 : base
-            if same { pacing.pixelsChanged(at: time) }
-            if sharedFrames, let upload = SharedImageUpload(frame.pixels, raster: bitmap.raster, id: next) {
+            if sharedFrames, let upload = SharedImageUpload(pixels, raster: bitmap.raster, id: next) {
                 transfer = upload
                 pendingFrame = frame
                 return
             }
             sharedFrames = false
-            guard Terminal.transmit(frame.pixels, bitmap, next) else {
-                throw ViewerError("Terminal output disconnected.")
-            }
-            present(frame, id: next)
-            pacing.compressedFrame(started: frameStart, finished: now())
+            // Use distinct ids so a delayed receipt cannot acknowledge another frame.
+            compressedSequence = compressedSequence % 1_000_000_000 + 1
+            let id = base + 15 + compressedSequence
+            compressed = CompressedUpload(id: id, started: frameStart, scale: scale, requestReply: requestReceipts)
+            pendingFrame = frame
+            events.encode(pixels, layout: bitmap, id: id, requestReply: requestReceipts)
         } else if imageID != 0, recovered || (nextPlacement == 0 && (layout.screen != bitmap.screen || layout.angle != bitmap.angle)) {
             uploaded = bitmap
             layout = bitmap
-            positionCursor()
-            Terminal.place(layout, imageID)
-            Terminal.flush()
+            redraws.insert(.placement)
         }
     }
     private func hideDeviceForSwitch() {
@@ -672,6 +806,7 @@ final class Viewer {
         hoveredAction = nil
         deferredInput = []
         invalidateFrame() // An outstanding shared-memory reply can no longer place its frame.
+        previousImageID = imageID
         Terminal.remove(imageID)
         imageID = 0
         lastFrame = nil
@@ -681,15 +816,15 @@ final class Viewer {
         transition = nil
         awaitingRotatedFrame = false
         message = nil
-        redrawToolbar()
-        redrawMessage()
+        redraws.insert(.toolbar)
+        redraws.insert(.message)
     }
 
     private func restoreDevice(after error: Error? = nil) {
         connectingMessage = nil
         message = nil
-        redrawToolbar()
-        if let error { status(error.localizedDescription) } else { redrawMessage() }
+        redraws.insert(.toolbar)
+        if let error { status(error.localizedDescription) } else { redraws.insert(.message) }
         invalidateFrame()
     }
 
@@ -701,16 +836,13 @@ final class Viewer {
         if stopUpdates != nil { pacing.displayChanged() }
         defer {
             releaseTouch()
-            if let transfer { Terminal.remove(transfer.id) }
+            // A control's previous delete may still be queued when we exit.
+            var cleanup = Array(base...(base + 14))
+            cleanup += [imageID, previousImageID]
+            if let compressed { cleanup.append(compressed.id) }
+            if let transfer { cleanup.append(transfer.id) }
+            Terminal.leave(removing: cleanup)
             transfer = nil
-            Terminal.remove(imageID)
-            Terminal.remove(bottomToolbar.id)
-            Terminal.remove(topToolbar.id)
-            Terminal.remove(pickerToolbar.id)
-            Terminal.remove(qualityToolbar.id)
-            Terminal.remove(qualityMenuImageID)
-            Terminal.remove(messageImageID)
-            Terminal.leave()
             stopUpdates?()
             events.finishOnExit()
         }
@@ -735,12 +867,18 @@ final class Viewer {
                     // Resume input on the current layout. A late reply will apply the new metrics.
                     self.pixelReportDeadline = nil
                 }
-                if ferror(stdout) != 0 { throw ViewerError("Terminal output disconnected.") }
-                if let transfer, time >= transfer.deadline { finishUpload(transfer.id, success: false) }
+                Terminal.flush()
+                if encodeFailed { throw ViewerError("Cannot encode simulator image.") }
+                try advanceCompressedUpload(at: time)
+                if Terminal.output?.failed == true { throw ViewerError("Terminal output disconnected.") }
+                if let transfer, let output = Terminal.output {
+                    transfer.updateDeadline(writtenBytes: output.writtenBytes, at: time)
+                    if time >= transfer.deadline { finishUpload(transfer.id, success: false) }
+                }
                 if nextPlacement > 0, time >= nextPlacement { advance(time) }
                 if message != nil, time >= statusUntil {
                     message = nil
-                    redrawMessage()
+                    redraws.insert(.message)
                 }
                 if let id = selection, id != boot?.id {
                     boot = nil
@@ -754,7 +892,7 @@ final class Viewer {
                             boot = try PreviewLease(id, boot: true, output: .nullDevice, pane: pane)
                             if let name = CoreSimulator.name(of: id) {
                                 connectingMessage = "Connecting to " + name + "…"
-                                redrawMessage()
+                                redraws.insert(.message)
                             }
                         } catch {
                             restoreDevice(after: error)
@@ -800,9 +938,9 @@ final class Viewer {
                 }
                 // Wait for the terminal's reply before sampling again. A late reply then
                 // resumes from the current framebuffer without queuing intermediate frames.
-                if boot == nil, time >= pacing.deadline(after: nextFrame, sharedMemory: sharedFrames), !sharedFrames || transfer == nil {
+                if boot == nil, time >= pacing.deadline(after: nextFrame, sharedMemory: sharedFrames), transfer == nil, compressed == nil {
                     if let surface = device.surface {
-                        try updateFrame(time, recovered: missing != nil, surface: surface)
+                        updateFrame(time, recovered: missing != nil, surface: surface)
                         missing = nil
                     } else {
                         if let missing, time - missing > 4 { throw ViewerError("Simulator display unavailable.") }
@@ -820,13 +958,19 @@ final class Viewer {
                 }
                 replayInput()
                 guard stopping == 0 else { return }
-                let captureDeadline = (sharedFrames ? transfer?.deadline : nil) ?? pacing.deadline(after: nextFrame, sharedMemory: sharedFrames)
+                redrawPendingUI()
+                let captureDeadline: Double
+                if let compressed {
+                    captureDeadline = compressed.written.map { $0 + receiptTimeout } ?? .infinity
+                } else {
+                    captureDeadline = transfer?.deadline ?? pacing.deadline(after: nextFrame, sharedMemory: sharedFrames)
+                }
                 var deadline = boot == nil ? min(checkDevice, captureDeadline) : checkDevice
                 if let transfer { deadline = min(deadline, transfer.deadline) }
                 if nextPlacement > 0 { deadline = min(deadline, nextPlacement) }
                 if message != nil { deadline = min(deadline, statusUntil) }
                 if let pixelReportDeadline { deadline = min(deadline, pixelReportDeadline) }
-                try events.wait(for: deadline - now()) { event in
+                try events.wait(for: deadline - now(), output: Terminal.output) { event in
                     switch Int32(event.filter) {
                     case EVFILT_READ where event.ident == UInt(STDIN_FILENO):
                         resize()
@@ -836,6 +980,7 @@ final class Viewer {
                     case EVFILT_USER:
                         if event.ident == ViewerEvents.Wake.display.rawValue { pacing.displayChanged() }
                         if event.ident == ViewerEvents.Wake.command.rawValue { events.finishCommand() }
+                        if event.ident == ViewerEvents.Wake.encoded.rawValue { encodedFrame() }
                     default: break
                     }
                 }

@@ -197,11 +197,12 @@ final class TerminalDisplay {
 // so timeout, rejection and normal exit also release the name.
 final class SharedImageUpload {
     let id: Int
-    let deadline: Double
+    private(set) var deadline = Double.infinity
+    private let packetEnd: UInt64
     private let name: String
 
-    init?(_ pixels: Data, raster: CGSize, id: Int) {
-        guard !pixels.isEmpty else { return nil }
+    init?(_ pixels: Data, raster: CGSize, id: Int, output: TerminalOutput? = Terminal.output) {
+        guard let output, !pixels.isEmpty else { return nil }
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(24)
         let name = "/rex-" + token
         let fd = createSharedImageMemory(name)
@@ -218,10 +219,16 @@ final class SharedImageUpload {
 
         self.id = id
         self.name = name
-        deadline = ProcessInfo.processInfo.systemUptime + 0.5
         let path = Data(name.utf8).base64EncodedString()
-        Terminal.write("\(Terminal.esc)_Ga=t,t=s,i=\(id),f=32,s=\(Int(raster.width)),v=\(Int(raster.height));\(path)\(Terminal.esc)\\")
-        Terminal.flush()
+        let command = "\(Terminal.esc)_Ga=t,t=s,i=\(id),f=32,s=\(Int(raster.width)),v=\(Int(raster.height));\(path)\(Terminal.esc)\\"
+        output.append(Data(command.utf8))
+        packetEnd = output.enqueuedBytes
+        output.drain()
+        updateDeadline(writtenBytes: output.writtenBytes, at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func updateDeadline(writtenBytes: UInt64, at time: Double) {
+        if deadline == .infinity && writtenBytes >= packetEnd { deadline = time + 0.5 }
     }
 
     deinit { shm_unlink(name) }
@@ -231,8 +238,9 @@ enum Terminal {
     static let esc = "\u{1b}"
     private static var original = termios()
     private static var active = false
-    static func write(_ s: String) { fputs(s, stdout) }
-    static func flush() { fflush(stdout) }
+    private(set) static var output: TerminalOutput?
+    static func write(_ s: String) { output?.append(Data(s.utf8)) }
+    static func flush() { output?.drain() }
 
     static func readSize() -> PaneSize? {
         var size = winsize()
@@ -243,22 +251,25 @@ enum Terminal {
     }
 
     static func enter() -> Bool {
-        guard tcgetattr(STDIN_FILENO, &original) == 0 else { return false }
+        guard let stream = TerminalOutput(terminal: STDOUT_FILENO), tcgetattr(STDIN_FILENO, &original) == 0 else { return false }
         var raw = original
         cfmakeraw(&raw)
         guard tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0 else { return false }
+        output = stream
         active = true
         atexit { Terminal.leave() }
         write("\(esc)[?1049h\(esc)[?25l\(esc)[2J\(esc)[?1003h\(esc)[?1006h\(esc)[?2004h\(esc)[?1004h\(esc)[?2031h\(esc)[?1016$p")
         flush()
         return true
     }
-    static func leave() {
+    static func leave(removing imageIDs: [Int] = []) {
         guard active else { return }
         active = false
+        let deletions = Set(imageIDs).filter { $0 != 0 }.map { removeCommand($0) }.joined()
+        let restore = "\u{18}\(esc)\\" + deletions + "\(esc)[?2031l\(esc)[?1016l\(esc)[?1006l\(esc)[?1003l\(esc)[?2004l\(esc)[?1004l\(esc)[?25h\(esc)[?1049l"
+        output?.finish(restoring: Data(restore.utf8))
         tcsetattr(STDIN_FILENO, TCSANOW, &original)
-        write("\(esc)[?2031l\(esc)[?1016l\(esc)[?1006l\(esc)[?1003l\(esc)[?2004l\(esc)[?1004l\(esc)[?25h\(esc)[?1049l")
-        flush()
+        output = nil
     }
     static func place(_ l: Layout, _ id: Int, zIndex: Int = 0) {
         let layer = zIndex == 0 ? "" : ",z=\(zIndex)"
@@ -267,9 +278,12 @@ enum Terminal {
         )
     }
     static func remove(_ id: Int, release: Bool = true) {
-        if id != 0 { write("\(esc)_Ga=d,d=\(release ? "I" : "i"),i=\(id),q=2\(esc)\\") }
+        if id != 0 { write(removeCommand(id, release: release)) }
     }
-    static func transmit(_ pixels: Data, _ l: Layout, _ id: Int) -> Bool {
+    private static func removeCommand(_ id: Int, release: Bool = true) -> String {
+        "\(esc)_Ga=d,d=\(release ? "I" : "i"),i=\(id),q=2\(esc)\\"
+    }
+    static func encode(_ pixels: Data, _ l: Layout, _ id: Int, requestReply: Bool = false) -> Data? {
         var length = compressBound(UInt(pixels.count))
         var bytes = Data(count: Int(length))
         let status = bytes.withUnsafeMutableBytes { dest in
@@ -279,26 +293,27 @@ enum Terminal {
                     UInt(src.count), Z_BEST_SPEED)
             }
         }
-        guard status == Z_OK else { return false }
+        guard status == Z_OK else { return nil }
         bytes.count = Int(length)
         let encoded = bytes.base64EncodedData()
-        return encoded.withUnsafeBytes { p in
-            for offset in stride(from: 0, to: p.count, by: 4096) {
-                let n = min(4096, p.count - offset)
-                let more = offset + n < p.count ? 1 : 0
-                let head =
-                    offset == 0 ? "a=t,i=\(id),f=32,o=z,s=\(Int(l.raster.width)),v=\(Int(l.raster.height)),q=2," : ""
-                write("\(esc)_G\(head)m=\(more);")
-                guard fwrite(p.baseAddress!.advanced(by: offset), 1, n, stdout) == n else { return false }
-                write("\(esc)\\")
-            }
-            return true
+        var packet = Data()
+        packet.reserveCapacity(encoded.count + (encoded.count / 4096 + 1) * 12 + 80)
+        for offset in stride(from: 0, to: encoded.count, by: 4096) {
+            let end = min(offset + 4096, encoded.count)
+            let header = offset == 0
+                ? "a=t,i=\(id),f=32,o=z,s=\(Int(l.raster.width)),v=\(Int(l.raster.height)),q=\(requestReply ? 0 : 2)," : ""
+            packet.append(contentsOf: "\(esc)_G\(header)m=\(end < encoded.count ? 1 : 0);".utf8)
+            packet.append(encoded[offset..<end])
+            packet.append(contentsOf: "\(esc)\\".utf8)
         }
+        return packet
     }
     static func upload(_ pixels: Data, _ l: Layout, _ id: Int, replacing previous: Int, zIndex: Int = 0) -> Bool {
-        guard transmit(pixels, l, id) else { return false }
+        guard let output, let packet = encode(pixels, l, id) else { return false }
+        output.append(packet)
         place(l, id, zIndex: zIndex)
         remove(previous)
-        return fflush(stdout) == 0
+        flush()
+        return !output.failed
     }
 }

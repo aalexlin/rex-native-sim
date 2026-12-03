@@ -1,12 +1,22 @@
 struct FramePacing {
     private static let compressedInterval = 1.0 / 30
     private var nextCompressedFrame = 0.0
+    // A PTY may accept bytes much faster than Rex can forward them. Keep a
+    // conservative default budget even when the receiver omits graphics replies.
+    private static let defaultBytesPerSecond = 2_500_000.0
+    private var bytesPerSecond = Self.defaultBytesPerSecond
+    private(set) var reduceMotionFrames = false
+    private var motionUntil = 0.0
+    func inMotion(at time: Double) -> Bool { time < motionUntil }
+    mutating func motion(at time: Double) { motionUntil = time + 0.3 }
+
     private var surfaceID: UInt32?, lastSeed: UInt32 = 0
     private var verifyAt = 0.0, activeUntil = 0.0
     private(set) var observing = false
     private var dirty = true, checkingSilence = false
 
     mutating func interacted(at time: Double) {
+        motion(at: time)
         activeUntil = max(activeUntil, time + 1)
         verifyAt = min(verifyAt, time + 0.1)
     }
@@ -31,11 +41,24 @@ struct FramePacing {
         return focused ? 1.0 / 30 : 1.0 / 20
     }
 
-    mutating func compressedFrame(started: Double, finished: Double) {
+    mutating func compressedFrame(started: Double, finished: Double, bytes: Int, scale: Double, acknowledged: Bool) {
         let budget = Self.compressedInterval
-        let overrun = finished - started - budget
-        // Leave time for input after an over-budget frame. A single stall can add at most one interval.
-        nextCompressedFrame = max(started + budget, finished + min(max(0, overrun), budget))
+        let elapsed = finished - started
+        let overrun = elapsed - budget
+        if !acknowledged {
+            bytesPerSecond = Self.defaultBytesPerSecond
+        } else if bytes >= 32 * 1024 && elapsed > 0 {
+            // Count encoding, forwarding and receiver delay. Small packets mostly
+            // measure round-trip latency, so keep the previous throughput estimate.
+            let observed = Double(bytes) / elapsed * 0.85
+            let weight = observed < bytesPerSecond ? 0.5 : 0.25
+            bytesPerSecond += (observed - bytesPerSecond) * weight
+        }
+        let wireTime = Double(bytes) / bytesPerSecond
+        nextCompressedFrame = max(started + max(wireTime, budget), finished + min(max(0, overrun), budget))
+        let fullSizeCost = max(wireTime, elapsed) / (scale * scale)
+        if fullSizeCost > 1.0 / 15 { reduceMotionFrames = true }
+        if fullSizeCost < 1.0 / 24 { reduceMotionFrames = false }
     }
 
     func deadline(after nextSample: Double, sharedMemory: Bool) -> Double {
