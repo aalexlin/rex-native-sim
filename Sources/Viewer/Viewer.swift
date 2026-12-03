@@ -257,8 +257,7 @@ final class Viewer {
         requestPixels(displayChanged: changed)
         guard changed else { return }
         if measurements.needsPixelReport {
-            // Keep one consistent layout until the new cells arrive. An unsupported
-            // size query falls back to logical sizing without holding up pointer input.
+            // Keep the previous cell metrics and density together until the reply arrives.
             pixelReportDeadline = time + 0.25
             discardDeferredMouse()
             releaseTouch()
@@ -733,7 +732,8 @@ final class Viewer {
                 }
                 if let pixelReportDeadline, time >= pixelReportDeadline {
                     discardDeferredMouse()
-                    applyMeasuredSize(tty, density: nil)
+                    // Resume input on the current layout. A late reply will apply the new metrics.
+                    self.pixelReportDeadline = nil
                 }
                 if ferror(stdout) != 0 { throw ViewerError("Terminal output disconnected.") }
                 if let transfer, time >= transfer.deadline { finishUpload(transfer.id, success: false) }

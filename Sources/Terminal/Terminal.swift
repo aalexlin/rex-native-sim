@@ -18,7 +18,8 @@ final class TerminalDisplay {
     }
 
     private let inRex: Bool, pane: RexPane?, terminalPID: pid_t?
-    private var window: CGWindowID?, nextPointerCheck = 0.0
+    private var host = Host(), suggestedWindow: CGWindowID?, nextPointerCheck = 0.0
+    private var lastMeasurement: Measurement?
     private var multipleDisplays = false
 
     init(inRex: Bool, pane: RexPane?) {
@@ -82,7 +83,9 @@ final class TerminalDisplay {
     @discardableResult
     private func forgetMovedWindow() -> Bool {
         guard pane?.takeWindowChange() == true else { return false }
-        window = nil
+        host = Host()
+        suggestedWindow = nil
+        lastMeasurement = nil
         nextPointerCheck = 0
         return true
     }
@@ -91,7 +94,7 @@ final class TerminalDisplay {
     // A mouse release, captured drag, or momentum scroll can arrive from outside it.
     func windowChanged(by event: InputEvent) -> Bool {
         guard multipleDisplays else { return false }
-        let host: Window?
+        let candidate: Window?
         let moved: Bool
         switch event {
         case .mouse(let button, _, _, false) where button & 64 == 0 && (button & 32 == 0 || button & 3 == 3):
@@ -100,48 +103,72 @@ final class TerminalDisplay {
             moved = forgetMovedWindow()
             nextPointerCheck = time + 1
             let id = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
-            guard let number = CGWindowID(exactly: id), number != 0, number != window else { return moved }
-            host = windows().first { $0.id == number }
+            guard let number = CGWindowID(exactly: id), number != 0, number != host.window else { return moved }
+            candidate = windows().first { $0.id == number }
         case .focus(true):
             moved = forgetMovedWindow()
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            host = windows().first { $0.owner == front }
+            let visible = windows()
+            guard !visible.contains(where: { $0.id == host.window }) else { return moved }
+            candidate = visible.first { $0.owner == front }
         default:
             return false
         }
-        guard let host, host.id != window else { return moved }
-        window = host.id
+        guard let candidate else { return moved }
+        suggestedWindow = candidate.id
         return true
     }
 
-    static func screen(for window: CGWindowID?, windows: [Window], screens: [Screen], panePixels: CGSize = .zero) -> Screen? {
-        if screens.count == 1 { return screens[0] }
-        let candidates = window.map { id in windows.filter { $0.id == id } } ?? windows
-        var common: Screen?
-        for candidate in candidates {
-            var best: Screen?, largest: CGFloat = 0
-            for screen in screens {
-                let overlap = screen.bounds.intersection(candidate.bounds)
-                let area = overlap.width * overlap.height
-                if area > largest { best = screen; largest = area }
+    struct Host {
+        private(set) var window: CGWindowID?
+        private var display: CGDirectDisplayID?
+
+        mutating func resolve(windows: [Window], screens: [Screen], panePixels: CGSize, hint: CGWindowID? = nil) -> Screen? {
+            var candidates: [(Window, Screen)] = []
+            var tracked: Screen?
+            for candidate in windows {
+                var best: Screen?, largest: CGFloat = 0
+                for screen in screens {
+                    let overlap = screen.bounds.intersection(candidate.bounds)
+                    let area = overlap.width * overlap.height
+                    if area > largest { best = screen; largest = area }
+                }
+                guard let best else { continue }
+                // A known native window can cross displays before its TTY reports new pixels.
+                if candidate.id == window { tracked = best }
+                if panePixels.width <= ceil(candidate.bounds.width * best.backingScale),
+                   panePixels.height <= ceil(candidate.bounds.height * best.backingScale) {
+                    candidates.append((candidate, best))
+                }
             }
-            guard let best else { continue }
-            // At startup there may be no focus event. A terminal cannot be larger
-            // than its enclosing window, whose Quartz bounds are in desktop points.
-            if window == nil,
-               panePixels.width > ceil(candidate.bounds.width * best.backingScale) ||
-               panePixels.height > ceil(candidate.bounds.height * best.backingScale) { continue }
-            guard common == nil || common?.id == best.id else { return nil }
-            common = best
+            let resolved: Screen?
+            if let (candidate, screen) = candidates.first(where: { $0.0.id == hint }) {
+                window = candidate.id
+                resolved = screen
+            } else if let tracked {
+                resolved = tracked
+            } else if screens.count == 1 {
+                resolved = screens[0]
+            } else if window != nil, let previous = screens.first(where: { $0.id == display }) {
+                // During a Space switch Quartz can temporarily list only the other window.
+                resolved = previous
+            } else if let first = candidates.first, candidates.allSatisfy({ $0.1.id == first.1.id }) {
+                if candidates.count == 1 { window = first.0.id }
+                resolved = first.1
+            } else {
+                // A hidden window or ambiguous snapshot is not a display change.
+                resolved = screens.first { $0.id == display }
+            }
+            display = resolved?.id
+            return resolved
         }
-        return common
     }
 
     func measurement(panePixels: CGSize) -> Measurement? {
         forgetMovedWindow()
         var displays = [CGDirectDisplayID](repeating: 0, count: 32)
         var count: UInt32 = 0
-        guard CGGetActiveDisplayList(UInt32(displays.count), &displays, &count) == .success, count > 0 else { return nil }
+        guard CGGetActiveDisplayList(UInt32(displays.count), &displays, &count) == .success, count > 0 else { return lastMeasurement }
         multipleDisplays = count > 1
         let screens = displays.prefix(Int(count)).compactMap { id -> Screen? in
             let bounds = CGDisplayBounds(id)
@@ -150,13 +177,19 @@ final class TerminalDisplay {
             return Screen(id: id, bounds: bounds, backingScale: scale)
         }
         // Other Spaces can contain the block even when only one Rex window is on screen.
-        guard let screen = Self.screen(for: window, windows: multipleDisplays ? windows(onScreenOnly: false) : [],
-                                       screens: screens, panePixels: panePixels),
-              let mode = CGDisplayCopyDisplayMode(screen.id) else { return nil }
+        guard screens.count == Int(count) else { return lastMeasurement }
+        let screen = host.resolve(windows: multipleDisplays ? windows(onScreenOnly: false) : [], screens: screens,
+                                  panePixels: panePixels, hint: suggestedWindow)
+        suggestedWindow = nil
+        guard let screen else { lastMeasurement = nil; return nil }
+        guard let mode = CGDisplayCopyDisplayMode(screen.id) else { return lastMeasurement?.id == screen.id ? lastMeasurement : nil }
         let pixels = CGSize(width: mode.pixelWidth, height: mode.pixelHeight)
         let density = Self.pixelsPerInch(renderPixels: pixels, millimeters: CGDisplayScreenSize(screen.id),
                                          desktopSize: screen.bounds.size, driverSize: Self.driverSize(screen.id))
-        return Measurement(id: screen.id, renderPixels: pixels, desktopSize: screen.bounds.size, pixelsPerInch: density)
+        if density == nil, let lastMeasurement, lastMeasurement.id == screen.id,
+           lastMeasurement.renderPixels == pixels, lastMeasurement.desktopSize == screen.bounds.size { return lastMeasurement }
+        lastMeasurement = Measurement(id: screen.id, renderPixels: pixels, desktopSize: screen.bounds.size, pixelsPerInch: density)
+        return lastMeasurement
     }
 }
 

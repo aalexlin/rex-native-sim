@@ -169,11 +169,12 @@ private func checkTerminalDisplayChanges() {
     let b = TerminalDisplay.Window(id: 20, owner: 1, bounds: CGRect(x: 80, y: 60, width: 1000, height: 800))
     let screens = [left, right]
     func screen(_ id: CGWindowID?, _ windows: [TerminalDisplay.Window]) -> CGDirectDisplayID? {
-        TerminalDisplay.screen(for: id, windows: windows, screens: screens)?.id
+        var host = TerminalDisplay.Host()
+        return host.resolve(windows: windows, screens: screens, panePixels: .zero, hint: id)?.id
     }
     precondition(screen(nil, [b, a]) == nil && screen(nil, [a]) == left.id)
     precondition(screen(a.id, [b, a]) == left.id && screen(b.id, [a, b]) == right.id)
-    precondition(screen(a.id, [b]) == nil)
+    precondition(screen(a.id, []) == nil)
     let moved = TerminalDisplay.Window(id: a.id, owner: a.owner, bounds: b.bounds)
     precondition(screen(a.id, [b, moved]) == right.id)
     precondition(screen(nil, [b, moved]) == right.id)
@@ -184,12 +185,32 @@ private func checkTerminalDisplayChanges() {
     let preview = TerminalDisplay.Window(id: 30, owner: 1, bounds: CGRect(x: 0, y: 33, width: 1512, height: 870))
     let strip = TerminalDisplay.Window(id: 40, owner: 1, bounds: CGRect(x: -1200, y: 0, width: 1200, height: 30))
     func startupScreen(_ pixels: CGSize) -> CGDirectDisplayID? {
-        TerminalDisplay.screen(for: nil, windows: [strip, a, preview], screens: [left, retina], panePixels: pixels)?.id
+        var host = TerminalDisplay.Host()
+        return host.resolve(windows: [strip, a, preview], screens: [left, retina], panePixels: pixels)?.id
     }
     precondition(startupScreen(CGSize(width: 2992, height: 1540)) == retina.id)
     precondition(startupScreen(CGSize(width: 1442, height: 1540)) == retina.id)
     precondition(startupScreen(CGSize(width: 680, height: 550)) == nil)
     precondition(startupScreen(CGSize(width: 4000, height: 2500)) == nil)
+
+    // Start on Retina, hide the native window, then show it again alongside
+    // another plausible host. None of these snapshots changes the pane's display.
+    var host = TerminalDisplay.Host()
+    let full = CGSize(width: 2992, height: 1540)
+    let split = CGSize(width: 680, height: 550)
+    func refresh(_ windows: [TerminalDisplay.Window], _ pixels: CGSize, hint: CGWindowID? = nil) -> CGDirectDisplayID? {
+        host.resolve(windows: windows, screens: [left, retina], panePixels: pixels, hint: hint)?.id
+    }
+    precondition(refresh([a, preview], full) == retina.id)
+    precondition(refresh([], full) == retina.id && refresh([a], split) == retina.id)
+    precondition(refresh([strip, a, preview], full, hint: strip.id) == retina.id)
+    precondition(refresh([a, preview], split) == retina.id)
+    let relocated = TerminalDisplay.Window(id: preview.id, owner: preview.owner, bounds: a.bounds)
+    precondition(refresh([a, relocated], full) == left.id)
+    precondition(host.resolve(windows: [], screens: [retina], panePixels: split)?.id == retina.id)
+    host = TerminalDisplay.Host() // Rex reports a move to a different native host.
+    precondition(refresh([a, preview], split) == nil)
+    precondition(refresh([a, preview], split, hint: a.id) == left.id)
 
     var measurements = PaneMeasurements()
     let grid = PaneSize(columns: 100, rows: 100)
