@@ -1,0 +1,8 @@
+/rex-native-sim
+/rex-sim
+/layout-test
+/rex-native-sim-*.png
+/rex-sim-*.png
+.DS_Store
+/dist/
+/.build/

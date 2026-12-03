@@ -1,0 +1,116 @@
+#!/usr/bin/python3
+"""Register the installed simulator picker with Rex."""
+import argparse
+import fcntl
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+BEGIN = "-- >>> rex-native-sim >>>"
+END = "-- <<< rex-native-sim <<<"
+
+
+def update_config(config, plugin, binary, remove):
+    if remove and not config.exists():
+        return
+    config.parent.mkdir(parents=True, exist_ok=True)
+    directory = os.open(config.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        original = config.read_bytes() if config.exists() else b""
+        text = original.decode("utf-8-sig")
+        newline = "\r\n" if "\r\n" in text else "\n"
+        lines = text.splitlines(keepends=True)
+        lua = json.dumps(str(plugin), ensure_ascii=False)
+        exe = json.dumps(str(binary), ensure_ascii=False)
+        registration = f'dofile({lua}).setup({exe})'
+        # Homebrew uninstall can remove the plugin before the user unregisters it.
+        body = f'do local ok, p = pcall(dofile, {lua}); if ok then p.setup({exe}) end end'
+        block = newline.join([BEGIN, body, END, ""])
+        starts = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == BEGIN]
+        ends = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == END]
+        if starts or ends:
+            if len(starts) != 1 or len(ends) != 1 or ends[0] != starts[0] + 2:
+                raise ValueError(f"Incomplete or edited rex-native-sim block in {config}")
+            start, end = starts[0], ends[0]
+            if remove and lines[start+1].rstrip("\r\n") != body:
+                return  # Another installation owns this entry.
+            literal = r'"(?:[^"\\]|\\.)*"'
+            generated = rf'do local ok, p = pcall\(dofile, {literal}\); if ok then p\.setup\({literal}\) end end'
+            if not re.fullmatch(generated, lines[start+1].rstrip("\r\n")):
+                raise ValueError(f"Edited rex-native-sim block in {config}")
+            lines[start:end+1] = [] if remove else [block]
+        elif remove:
+            return
+        else:
+            # Adopt the exact setup line printed by v0.1.1. Preserve custom registrations.
+            old = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == registration]
+            for i, line in enumerate(lines):
+                if i not in old and not line.lstrip().startswith("--") and "rex-native-sim" in line and "setup" in line:
+                    raise ValueError(f"Custom rex-native-sim setup in {config}; review that entry before switching installations")
+            for i in reversed(old):
+                del lines[i]
+            # Prepend so top-level return statements in existing configs still work.
+            lines.insert(int(bool(lines and lines[0].startswith("#!"))), block)
+        updated = "".join(lines).encode("utf-8")
+        if original.startswith(b"\xef\xbb\xbf"):
+            updated = b"\xef\xbb\xbf" + updated
+        if updated != original:
+            with tempfile.NamedTemporaryFile(dir=config.parent, delete=False) as tmp:
+                try:
+                    if config.exists():
+                        os.fchmod(tmp.fileno(), stat.S_IMODE(config.stat().st_mode))
+                    tmp.write(updated)
+                    tmp.flush()
+                    if (config.read_bytes() if config.exists() else b"") != original:
+                        raise ValueError(f"{config} changed during setup; retry")
+                    os.replace(tmp.name, config)
+                finally:
+                    if os.path.exists(tmp.name):
+                        os.unlink(tmp.name)
+    finally:
+        os.close(directory)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--remove", action="store_true")
+    parser.add_argument("--prefix", type=Path, default=Path(sys.argv[0]).absolute().parent.parent)
+    args = parser.parse_args()
+    prefix = args.prefix.absolute()
+    share = prefix / "share/rex-native-sim"
+    plugin = share / "init.lua"
+    if (share / ".installer").is_file():
+        plugin = share / "current/share/rex-native-sim/init.lua"
+    binary = prefix / "bin/rex-native-sim"
+    if not args.remove and not (plugin.is_file() and os.access(binary, os.X_OK)):
+        raise ValueError(f"Missing installed plugin or executable in {prefix}")
+    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    config = Path(os.environ.get("REX_CONFIG") or Path(base) / "rex/init.lua").resolve()
+    update_config(config, plugin, binary, args.remove)
+    print(f"Rex config: {config}")
+    bundled = "Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+    rex = shutil.which("rex") or next((str(p / bundled) for p in (Path("/Applications"), Path.home() / "Applications")
+                                       if os.access(p / bundled, os.X_OK)), None)
+    if rex:
+        result = subprocess.run([rex, "--autostart=false", "--timeout", "3s", "config", "reload"],
+                                capture_output=True, text=True)
+        if result.returncode == 0:
+            print("Reloaded Rex config.")
+            return
+        print((result.stderr or result.stdout).strip(), file=sys.stderr)
+    print("Config saved. Rex will read it on startup; if already running, check Rex config diagnostics.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(f"rex-native-sim-setup: {error}")

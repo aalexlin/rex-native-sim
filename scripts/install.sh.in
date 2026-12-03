@@ -1,0 +1,82 @@
+#!/bin/sh
+set -eu
+version='@VERSION@'
+sha256='@SHA256@'
+repo=aalexlin/rex-native-sim
+name=rex-native-sim
+archive="$name-$version-source.tar.gz"
+prefix=${REX_NATIVE_SIM_PREFIX:-"$HOME/.local"}
+root="$prefix/share/$name"
+bin="$prefix/bin/$name"
+die() { echo "$*" >&2; exit 1; }
+
+case "$prefix" in /*) ;; *) die "Choose an absolute install prefix";; esac
+case "${1:-}" in
+    --uninstall)
+        [ "$(cat "$root/.installer" 2>/dev/null)" = "$name" ] || die "No script-managed installation at $root"
+        mkdir "$root/.install-lock" || die "Another installation is in progress at $root"
+        helper="$root/current/bin/rex-native-sim-setup"
+        trap 'rmdir "$root/.install-lock" 2>/dev/null || true' EXIT
+        if [ -x "$helper" ]; then "$helper" --prefix "$prefix" --remove; fi
+        if [ "$(readlink "$bin" || true)" = "$root/current/bin/$name" ]; then rm "$bin"; fi
+        rm -rf "$root"
+        exit 0 ;;
+    ''|--archive) ;;
+    *) die "Usage: sh install.sh [--archive FILE | --uninstall]" ;;
+esac
+[ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die "This release requires Apple Silicon macOS"
+if [ -e "$bin" ] || [ -L "$bin" ]; then
+    [ "$(readlink "$bin" || true)" = "$root/current/bin/$name" ] || die "An existing command occupies $bin"
+fi
+if [ -e "$root" ] || [ -L "$root" ]; then
+    [ ! -L "$root" ] && [ "$(cat "$root/.installer" 2>/dev/null)" = "$name" ] || die "Existing directory at $root is not managed by this installer"
+fi
+tmp=$(mktemp -d)
+stage=''
+trap 'rm -rf "$tmp"; if [ -n "$stage" ]; then rm -rf "$stage"; fi' EXIT
+if [ "${1:-}" = --archive ]; then
+    [ "$#" = 2 ] || die "Specify the path of the downloaded archive"
+    package=$2
+else
+    package="$tmp/$archive"
+    if ! curl -fsSL --proto '=https' "https://github.com/$repo/releases/download/v$version/$archive" -o "$package"; then
+        command -v gh >/dev/null || die "Private release: sign in with gh or supply --archive FILE"
+        gh release download "v$version" --repo "$repo" --pattern "$archive" --output "$package" --clobber
+    fi
+fi
+actual=$(shasum -a 256 < "$package" | awk '{print $1}')
+[ "$actual" = "$sha256" ] || die "Archive SHA-256 mismatch"
+mkdir -p "$tmp/source"
+tar -xzf "$package" -C "$tmp/source" --strip-components 1
+echo "Building $name $version with the local Xcode toolchain..."
+make -C "$tmp/source" rex-native-sim
+[ "$("$tmp/source/$name" --version)" = "$version" ] || die "Unexpected binary version"
+
+mkdir -p "$prefix/bin" "$root"
+lock="$root/.install-lock"
+mkdir "$lock" || die "Another installation is in progress at $root"
+trap 'rm -rf "$tmp"; if [ -n "$stage" ]; then rm -rf "$stage"; fi; rmdir "$lock"' EXIT
+if [ -n "${REX_NATIVE_SIM_UPDATE_FROM:-}" ] && [ "$(readlink "$root/current" || true)" != "$REX_NATIVE_SIM_UPDATE_FROM" ]; then
+    die "The installed version changed during the update. Run rex-native-sim update again."
+fi
+printf '%s\n' "$name" > "$root/.installer"
+stage=$(mktemp -d "$root/.install.XXXXXXXX")
+make -C "$tmp/source" install "PREFIX=$stage"
+[ -s "$stage/share/$name/init.lua" ] || die "Missing Rex plugin"
+# Keep previous version directories available to viewers that are still running.
+payload="v$version-$sha256"
+if [ ! -d "$root/$payload" ]; then
+    mv "$stage" "$root/$payload"
+    stage=''
+elif [ -f "$stage/share/$name/developer-dir" ]; then
+    # A reinstall may select a different Xcode for the same release.
+    mv -f "$stage/share/$name/developer-dir" "$root/$payload/share/$name/developer-dir"
+fi
+ln -s "$payload" "$lock/current"
+mv -fh "$lock/current" "$root/current"
+if [ ! -L "$bin" ]; then
+    ln -s "$root/current/bin/$name" "$bin" || [ "$(readlink "$bin")" = "$root/current/bin/$name" ]
+fi
+printf 'Installed %s %s at %s\n' "$name" "$version" "$bin"
+"$root/current/bin/rex-native-sim-setup" --prefix "$prefix"
+case ":${PATH:-}:" in *":$prefix/bin:"*) ;; *) printf 'Add %s/bin to PATH to run %s in your shell.\n' "$prefix" "$name";; esac

@@ -1,0 +1,65 @@
+name: Verify published release
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published tag currently referenced by the tap
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_ANALYTICS: 1
+    steps:
+      - name: Test the published script and Homebrew tap on a clean Mac
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | select(.name == "install.sh") | .id')
+          test -n "$asset"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl --config - --proto '=https' -fsSL -H 'Accept: application/octet-stream' \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$asset" -o install.sh
+          export REX_NATIVE_SIM_PREFIX="$RUNNER_TEMP/user-install"
+          export REX_CONFIG="$RUNNER_TEMP/rex-config/init.lua"
+          unset DEVELOPER_DIR
+          sudo /usr/bin/xcode-select --switch /Library/Developer/CommandLineTools
+          sh install.sh
+          "$REX_NATIVE_SIM_PREFIX/bin/rex-native-sim" --list | jq -e 'type == "array"'
+          test "$("$REX_NATIVE_SIM_PREFIX/bin/rex-native-sim" --version)" = "${TAG#v}"
+          if "$REX_NATIVE_SIM_PREFIX/bin/rex-native-sim" --help | grep -q ' update '; then
+            "$REX_NATIVE_SIM_PREFIX/bin/rex-native-sim" update
+          fi
+          sh install.sh --uninstall
+          # Clone into the tap directory with a read-only Actions token.
+          tap=$(brew --repo "$GITHUB_REPOSITORY")
+          mkdir -p "$(dirname "$tap")"
+          helper='!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; fi; }; f'
+          git -c credential.helper= -c "credential.helper=$helper" clone "https://github.com/$GITHUB_REPOSITORY.git" "$tap"
+          brew tap | grep -Fx "$GITHUB_REPOSITORY"
+          sh "$(brew --repo "$GITHUB_REPOSITORY")/scripts/install-brew.sh"
+          test "$(rex-native-sim --version)" = "${TAG#v}"
+          test -s "$(brew --prefix)/share/rex-native-sim/init.lua"
+          rex-native-sim --list | jq -e 'type == "array"'
+          if command -v rex-native-sim-setup >/dev/null; then
+            grep -Fx -- "-- >>> rex-native-sim >>>" "$REX_CONFIG"
+            rex-native-sim-setup --remove
+          fi
+          if rex-native-sim --help | grep -q ' update '; then
+            gh auth setup-git
+            rex-native-sim update
+          fi
+          brew uninstall --formula "$GITHUB_REPOSITORY/rex-native-sim"
