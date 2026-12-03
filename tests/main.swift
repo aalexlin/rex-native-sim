@@ -146,6 +146,7 @@ for cols in 1...100 {
     let bar = ToolbarAction.layout(tty, group: .zoom)
     precondition(bar.row == 0 && bar.rows == tty.topRows && bar.column + bar.columns <= cols)
     let picker = ToolbarAction.pickDevice.columns(in: cols)
+    let quality = ToolbarAction.previewQuality.columns(in: cols)
     let pickerBar = ToolbarAction.layout(tty, group: .devicePicker)
     precondition(pickerBar.column == 0 && pickerBar.columns == picker.count)
     let rotate = ToolbarAction.rotateLeft.columns(in: cols)
@@ -158,21 +159,55 @@ for cols in 1...100 {
         precondition(shot.upperBound < rotate.lowerBound)
         precondition(ToolbarAction.hit(tty, column: rotate.lowerBound - 1, row: tty.toolbarRow) == nil)
     }
-    precondition(picker.upperBound <= minus.lowerBound && minus.upperBound <= plus.lowerBound)
+    precondition(picker.upperBound == quality.lowerBound && quality.upperBound <= minus.lowerBound && minus.upperBound <= plus.lowerBound)
     if cols >= 3 {
         precondition(!reset.isEmpty && minus.upperBound <= reset.lowerBound && reset.upperBound <= plus.lowerBound)
     }
     if cols >= 2 {
         precondition(!minus.isEmpty && !plus.isEmpty && plus.upperBound == cols)
         precondition(bar.column + bar.columns == cols)
+        let topActions: [ToolbarAction] = [.pickDevice, .previewQuality, .zoomOut, .zoomReset, .zoomIn]
         for col in 0..<cols {
             let hit = ToolbarAction.hit(tty, column: col, row: tty.topRows - 1)
-            precondition(hit == (picker.contains(col) ? .pickDevice : minus.contains(col) ? .zoomOut : reset.contains(col) ? .zoomReset : plus.contains(col) ? .zoomIn : nil))
+            precondition(hit == topActions.first { $0.columns(in: cols).contains(col) })
         }
     } else {
         precondition(bar.columns == 0)
     }
 }
+for pane in [PaneSize(columns: 12, rows: 9), PaneSize(columns: 80, rows: 40, pixelsWide: 1280, pixelsHigh: 1280)] {
+    let menu = PreviewQualityMenu(pane)!
+    let placement = menu.placement
+    let optionRows = placement.rows / PreviewQuality.allCases.count
+    precondition(placement.row == pane.topRows && placement.row + placement.rows <= pane.toolbarRow)
+    precondition(placement.column >= 0 && placement.column + placement.columns <= pane.columns)
+    for (index, quality) in PreviewQuality.allCases.enumerated() {
+        let row = placement.row + index * optionRows
+        precondition(menu.option(column: placement.column, row: row) == quality)
+        precondition(menu.option(column: placement.column + placement.columns - 1, row: row + optionRows - 1) == quality)
+    }
+    precondition(menu.option(column: placement.column, row: placement.row - 1) == nil)
+    precondition(menu.option(column: placement.column + placement.columns, row: placement.row) == nil)
+    for theme: ToolbarTheme in [.light, .dark] {
+        let balanced = menu.pixels(selected: .balanced, hovered: nil, theme: theme)!
+        let width = Int(placement.raster.width), height = Int(placement.raster.height)
+        precondition(balanced.count == width * height * 4)
+        precondition(balanced != menu.pixels(selected: .high, hovered: nil, theme: theme))
+        for option: PreviewQuality in [.smooth, .high] {
+            let hovered = menu.pixels(selected: .balanced, hovered: option, theme: theme)!
+            var highlight = CGRect.null
+            for pixel in 0..<(width * height) where balanced[pixel * 4] != hovered[pixel * 4] {
+                highlight = highlight.union(CGRect(x: pixel % width, y: pixel / width, width: 1, height: 1))
+            }
+            precondition(!highlight.isNull)
+            let outerY = min(highlight.minY, CGFloat(height) - highlight.maxY)
+            let insets = [highlight.minX, CGFloat(width) - highlight.maxX, outerY]
+            precondition(insets.max()! - insets.min()! <= 1)
+        }
+    }
+}
+precondition(PreviewQualityMenu(PaneSize(columns: 11, rows: 40)) == nil)
+precondition(PreviewQualityMenu(PaneSize(columns: 80, rows: 4)) == nil)
 for panel in panels {
     let tty = sizes[0]
     let fit = Layout.fit(tty, panel, .zero)
@@ -242,15 +277,15 @@ for cols in [8, 24, 80, 200] {
     let pane = PaneSize(columns: cols, rows: 36)
     let buttons = ToolbarAction.layout(pane, group: .zoom)
     let label = ToolbarMessage("Zoom 75%", in: pane, ink: ToolbarTheme.light.ink)
-    let pickerEnd = ToolbarAction.pickDevice.columns(in: cols).upperBound
-    if buttons.column - pickerEnd < 2 {
+    let controlsEnd = ToolbarAction.previewQuality.columns(in: cols).upperBound
+    if buttons.column - controlsEnd < 2 {
         precondition(label == nil)
         continue
     }
     let header = label!.placement
     precondition(header.row == buttons.row && header.rows == buttons.rows)
-    precondition(header.column >= pickerEnd && header.column + header.columns <= buttons.column)
-    precondition(header.columns <= 12 && buttons.columns == 3 * min(5, cols / 3))
+    precondition(header.column >= controlsEnd && header.column + header.columns <= buttons.column)
+    precondition(header.columns <= 12)
     let shown = label!.pixels()!
     var textBounds = CGRect.null
     let width = Int(header.raster.width)
@@ -260,7 +295,7 @@ for cols in [8, 24, 80, 200] {
     }
     precondition(!textBounds.isNull && textBounds.maxX <= CGFloat(buttons.column * 16))
     // Very narrow panes show only the ellipsis on the text baseline.
-    if buttons.column >= 8 { precondition(abs(textBounds.midY - header.raster.height / 2) < 3) }
+    if buttons.column - controlsEnd >= 4 { precondition(abs(textBounds.midY - header.raster.height / 2) < 3) }
     if cols >= 80 { precondition(abs(textBounds.midX - CGFloat(cols * 8)) < 3) }
 }
 for top in [false, true] {

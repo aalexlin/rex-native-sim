@@ -13,6 +13,7 @@ final class Viewer {
     private let events: ViewerEvents
     private let terminalDisplay: TerminalDisplay
     private var displayMeasurement: TerminalDisplay.Measurement?
+    private var measuredPanePixels = CGSize.zero
     private var pixelsPerInch: CGFloat?, pixelReportDeadline: Double?
     private var profile: DeviceProfile?
     private var nativeScreenSize: CGSize? { profile?.defaultScreenSize(pixelsPerInch: pixelsPerInch) }
@@ -24,6 +25,10 @@ final class Viewer {
     private var displayedOrientation = DeviceOrientation.portrait
     private var transition: ViewTransition?
     private var zoom = SimulatorZoom()
+    private var quality = PreviewQuality.preferred
+    private var qualityMenu: PreviewQualityMenu?
+    private var hoveredQuality: PreviewQuality?, pressedQuality: PreviewQuality?
+    private var qualityMenuImageID = 0
     private struct ToolbarImage {
         var id = 0
         var raster = CGSize.zero
@@ -34,6 +39,7 @@ final class Viewer {
         var theme: ToolbarTheme?
     }
     private var bottomToolbar = ToolbarImage(), topToolbar = ToolbarImage(), pickerToolbar = ToolbarImage()
+    private var qualityToolbar = ToolbarImage()
     private var messageImageID = 0
     private var toolbarTheme = ToolbarTheme.system
     private var terminalBackground: NSColor?, terminalForeground: NSColor?
@@ -59,7 +65,6 @@ final class Viewer {
     init(_ device: Device, pane: RexPane?, terminalDisplay: TerminalDisplay) throws {
         self.pane = pane
         self.terminalDisplay = terminalDisplay
-        displayMeasurement = terminalDisplay.measurement()
         guard let events = ViewerEvents(selection: pane?.selectionDescriptor) else { throw ViewerError("Cannot monitor terminal and display events.") }
         self.events = events
         self.device = device
@@ -84,7 +89,8 @@ final class Viewer {
                 cache = ToolbarImage()
                 return
             }
-            let active = pressed?.group == group ? pressed : nil
+            let highlighted = qualityMenu != nil ? .previewQuality : pressed
+            let active = highlighted?.group == group ? highlighted : nil
             let disabled = group == .zoom ? ToolbarAction.allCases.first { !zoom.allows($0) } : nil
             let hovered = active == nil && hoveredAction != disabled && hoveredAction?.group == group ? hoveredAction : nil
             if cache.id != 0, cache.pressed == active, cache.hovered == hovered, cache.disabled == disabled, cache.raster == placement.raster,
@@ -104,7 +110,25 @@ final class Viewer {
         draw(&bottomToolbar, group: .bottom, firstID: base + 2)
         draw(&topToolbar, group: .zoom, firstID: base + 4)
         draw(&pickerToolbar, group: .devicePicker, firstID: base + 9)
+        draw(&qualityToolbar, group: .quality, firstID: base + 11)
         Terminal.flush()
+    }
+    private func redrawQualityMenu() {
+        guard let qualityMenu,
+              let pixels = qualityMenu.pixels(selected: quality, hovered: hoveredQuality, theme: toolbarTheme) else { return }
+        let next = qualityMenuImageID == base + 13 ? base + 14 : base + 13
+        if Terminal.upload(pixels, qualityMenu.placement, next, replacing: qualityMenuImageID, zIndex: 1) {
+            qualityMenuImageID = next
+        }
+    }
+    private func closeQualityMenu() {
+        guard qualityMenu != nil else { return }
+        qualityMenu = nil
+        hoveredQuality = nil
+        pressedQuality = nil
+        Terminal.remove(qualityMenuImageID)
+        qualityMenuImageID = 0
+        redrawToolbar()
     }
     private func redrawMessage() {
         guard let text = connectingMessage ?? message,
@@ -133,6 +157,7 @@ final class Viewer {
         let inkChanged = theme.ink != toolbarTheme.ink
         toolbarTheme = theme
         redrawToolbar()
+        redrawQualityMenu()
         if inkChanged { redrawMessage() }
     }
     private func setHover(_ b: ChromeButton?) {
@@ -166,6 +191,7 @@ final class Viewer {
     }
     private func apply(_ size: PaneSize, displayChanged: Bool = false, keepDeferredMouse: Bool = false) {
         guard size != tty || displayChanged else { return }
+        closeQualityMenu()
         hoveredAction = nil
         if !keepDeferredMouse { discardDeferredMouse() }
         invalidateFrame()
@@ -178,7 +204,8 @@ final class Viewer {
             redrawToolbar()
             return
         }
-        target = Layout.fit(tty, source, chrome?.ratio ?? .zero, nativeScreenSize: nativeScreenSize, zoom: zoom, family: device.family)
+        target = Layout.fit(tty, source, chrome?.ratio ?? .zero, nativeScreenSize: nativeScreenSize,
+                            zoom: zoom, family: device.family, quality: quality)
         nextPlacement = 0
         if imageID != 0, target.rows > 0, target.columns > 0 {
             var placement = target
@@ -223,7 +250,7 @@ final class Viewer {
         apply(size, displayChanged: changed, keepDeferredMouse: keepMouse)
     }
     private func refreshDisplay(at time: Double) {
-        let next = terminalDisplay.measurement()
+        let next = terminalDisplay.measurement(panePixels: measuredPanePixels)
         let changed = next != displayMeasurement
         displayMeasurement = next
         // A terminal can move or change backing scale without changing its grid.
@@ -239,10 +266,20 @@ final class Viewer {
             applyMeasuredSize(tty, density: next?.pixelsPerInch)
         }
     }
+    private func acceptMeasuredSize(_ size: PaneSize) {
+        let pixels = CGSize(width: size.pixelsWide, height: size.pixelsHigh)
+        if pixels != measuredPanePixels {
+            measuredPanePixels = pixels
+            displayMeasurement = terminalDisplay.measurement(panePixels: pixels)
+        }
+        applyMeasuredSize(size, density: displayMeasurement?.pixelsPerInch)
+    }
     private func resize() {
         guard let actual = Terminal.readSize(), let size = measurements.resize(actual) else { return }
-        if measurements.needsPixelReport { apply(size) }
-        else { applyMeasuredSize(size, density: displayMeasurement?.pixelsPerInch) }
+        if measurements.needsPixelReport {
+            measuredPanePixels = .zero
+            apply(size)
+        } else { acceptMeasuredSize(size) }
         requestPixels()
     }
     private static func screenshot(device: Device, orientation: DeviceOrientation, renderer: FrameRenderer) -> String {
@@ -288,6 +325,10 @@ final class Viewer {
             }
             do { try pane.openPicker(block: block) }
             catch { status("Cannot open Rex device picker") }
+        case .previewQuality:
+            qualityMenu = PreviewQualityMenu(tty)
+            hoveredAction = nil
+            redrawQualityMenu()
         case .rotateLeft:
             releaseTouch()
             events.submit({ [device, orientation] in device.orientation(rotateLeftFrom: orientation) }) { [self] next in
@@ -324,6 +365,35 @@ final class Viewer {
         let p = CGPoint(
             x: (CGFloat(x) - 0.5) * (pixelMouse ? 1 : tty.cellWidth),
             y: (CGFloat(y) - 0.5) * (pixelMouse ? 1 : tty.cellHeight))
+        let column = Int(floor(p.x / tty.cellWidth))
+        let row = Int(floor(p.y / tty.cellHeight))
+        let moved = button & 32 != 0
+        if let qualityMenu {
+            guard button & 64 == 0 else { return }
+            let option = qualityMenu.option(column: column, row: row)
+            if option != hoveredQuality {
+                hoveredQuality = option
+                redrawQualityMenu()
+            }
+            guard button & 3 == 0, !moved else { return }
+            if up {
+                if let option, pressedQuality == option {
+                    closeQualityMenu()
+                    if quality != option {
+                        quality = option
+                        quality.save()
+                        invalidateFrame()
+                    }
+                    status("Preview quality · \(option.title)")
+                }
+                pressedQuality = nil
+            } else if let option {
+                pressedQuality = option
+            } else {
+                closeQualityMenu()
+            }
+            return
+        }
         if button & 64 != 0 {
             let wheel = button & 3
             if device.family == .watch, !up, !drag, held == nil, pressed == nil,
@@ -333,8 +403,7 @@ final class Viewer {
             }
             return
         }
-        let moved = button & 32 != 0
-        var hit = ToolbarAction.hit(tty, column: Int(floor(p.x / tty.cellWidth)), row: Int(floor(p.y / tty.cellHeight)), family: device.family)
+        var hit = ToolbarAction.hit(tty, column: column, row: row, family: device.family)
         if connectingMessage != nil, hit != .pickDevice { hit = nil }
         setToolbarHover(focused && (!moved || button & 3 == 3) ? hit : nil)
         let local = layout.screenPoint(p)
@@ -442,8 +511,12 @@ final class Viewer {
         }
     }
     private func handleUserInput(_ event: InputEvent) {
+        if case let .mouse(button, x, y, up) = event {
+            mouse(button, x, y, up: up)
+            return
+        }
+        closeQualityMenu()
         switch event {
-        case .mouse(let button, let x, let y, let up): mouse(button, x, y, up: up)
         case .key(let key): keyboard(device.pressKey(key))
         case .ascii(let byte): keyboard(device.typeASCII(byte))
         case .paste(let text): events.submit({ [device] in device.paste(text) }, then: keyboard)
@@ -476,6 +549,7 @@ final class Viewer {
             if active {
                 invalidateFrame()
             } else {
+                closeQualityMenu()
                 discardDeferredMouse()
                 releaseTouch()
                 setToolbarHover(nil)
@@ -486,7 +560,7 @@ final class Viewer {
             Terminal.flush()
         case .size(let height, let width):
             if let size = measurements.receivePixels(width: width, height: height) {
-                applyMeasuredSize(size, density: displayMeasurement?.pixelsPerInch)
+                acceptMeasuredSize(size)
             } else {
                 requestPixels()
             }
@@ -561,10 +635,12 @@ final class Viewer {
         }
         if let transition, time >= transition.start + transition.duration { self.transition = nil }
         let pose = transition?.sample(at: time) ?? (zoom: CGFloat(zoom.percent), angle: 0)
-        let bitmap = Layout.fit(tty, source, chrome?.ratio ?? .zero, nativeScreenSize: nativeScreenSize, percent: pose.zoom, angle: pose.angle, family: device.family)
+        let bitmap = Layout.fit(tty, source, chrome?.ratio ?? .zero, nativeScreenSize: nativeScreenSize,
+                                percent: pose.zoom, angle: pose.angle, family: device.family, quality: quality)
         // Keep sampling the transition even when the simulator framebuffer is idle.
         if transition != nil { pacing.invalidate() }
-        guard let pixels = renderer.render(image, in: bitmap, orientation: orientation, active: hover, pressed: held != nil)
+        guard let pixels = renderer.render(image, in: bitmap, orientation: orientation, active: hover,
+                                           pressed: held != nil, quality: quality)
         else { return }
         let frame: Frame = (pixels, bitmap, orientation)
         let same = bitmap.raster == uploaded.raster
@@ -592,6 +668,7 @@ final class Viewer {
     }
     private func hideDeviceForSwitch() {
         connectingMessage = "Connecting to simulator…"
+        closeQualityMenu()
         releaseTouch()
         hoveredAction = nil
         deferredInput = []
@@ -631,6 +708,8 @@ final class Viewer {
             Terminal.remove(bottomToolbar.id)
             Terminal.remove(topToolbar.id)
             Terminal.remove(pickerToolbar.id)
+            Terminal.remove(qualityToolbar.id)
+            Terminal.remove(qualityMenuImageID)
             Terminal.remove(messageImageID)
             Terminal.leave()
             stopUpdates?()

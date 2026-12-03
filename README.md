@@ -1,103 +1,103 @@
 # rex-native-sim
 
-简体中文 · [English](README.en.md)
+English · [简体中文](README.zh-CN.md)
 
-在 [Rex](https://www.superlogical.com/rex) 终端里用鼠标和键盘直接操作 iPhone、iPad 和 Apple Watch 模拟器。你可以在一个分屏跑构建、看日志，在相邻分屏并排测试多台设备。模拟器操作流畅，实时预览最高支持 60 帧/秒。
+Control iPhone, iPad, and Apple Watch simulators with your mouse and keyboard in the [Rex](https://www.superlogical.com/rex) terminal. Run a build or follow logs in one pane while testing on several devices side by side. The live preview supports up to 60 frames per second.
 
-![同一 Rex 窗口中，终端位于左侧，iPad 模拟器居中，iPhone 和 Apple Watch 模拟器在右侧上下排列](docs/media/rex-multi-device.png)
+![A Rex window with a terminal on the left, an iPad simulator in the middle, and iPhone and Apple Watch simulators stacked on the right](docs/media/rex-multi-device.png)
 
-## 性能实测
+## Performance demo
 
-[![同一台 iPhone 17 在模拟器窗口（左）和 Rex 分屏（右）中的 App 切换动画](docs/media/simulator-preview.webp)](docs/media/simulator-preview.mp4)
+[![The same iPhone 17 switching apps in the Simulator window on the left and a Rex pane on the right](docs/media/simulator-preview.webp)](docs/media/simulator-preview.mp4)
 
-[观看完整录屏（22 秒，MP4）](docs/media/simulator-preview.mp4)
+[Watch the full recording (22 seconds, MP4)](docs/media/simulator-preview.mp4)
 
-## 快速开始
+## Quick start
 
-需要 Apple Silicon Mac、已完成首次设置的完整版 Xcode，以及至少一台可用的模拟器。设备选择器要求 Rex for Mac 0.1.0-preview.32 或更高版本，Rex Server 0.1.0-preview.21 或更高版本。
+You need an Apple Silicon Mac, a full Xcode installation with first-launch setup complete, and at least one available simulator. The device picker requires Rex for Mac 0.1.0-preview.32 or later and Rex Server 0.1.0-preview.21 or later.
 
-**安装。** 在 Mac 终端运行以下命令。安装器会在本机编译源码，将命令安装到 `~/.local/bin`，注册设备菜单并尝试重载 Rex。
+**Install.** Run this command in a terminal on your Mac. The installer builds the tool locally, installs it in `~/.local/bin`, registers the device picker, and tries to reload Rex.
 
 ```sh
 installer=$(curl -fsSL https://github.com/aalexlin/rex-native-sim/releases/latest/download/install.sh) && sh -c "$installer"
 ```
 
 <details>
-<summary>使用 Homebrew 安装</summary>
+<summary>Install with Homebrew</summary>
 
 ```sh
 brew tap aalexlin/rex-native-sim https://github.com/aalexlin/rex-native-sim.git
 brew install --formula aalexlin/rex-native-sim/rex-native-sim && rex-native-sim-setup
 ```
 
-如果 Homebrew 提示需要信任这个 formula，先执行 `brew trust --formula aalexlin/rex-native-sim/rex-native-sim`，再运行安装命令。
+If Homebrew asks you to trust the formula, run `brew trust --formula aalexlin/rex-native-sim/rex-native-sim`, then repeat the install command.
 
 </details>
 
-**打开第一台模拟器。** 在本机的 Rex 终端运行以下命令，或从命令面板选择 **Rex Native Sim → Open Simulator…**。
+**Open your first simulator.** Choose **Rex Native Sim → Open Simulator…** from the command palette, or run this command in a local Rex terminal.
 
 ```sh
 rex do rex_sim_pick
 ```
 
-按设备名或系统版本搜索并选中一台模拟器，设备会按需开机。在预览中点按屏幕即可操作 App，按 `Ctrl-P` 可切换设备。
+Search by device name or OS version and select a simulator. Rex starts it if needed. Click the screen to interact with the app, or press `Ctrl-P` to switch devices.
 
-点击截图按钮或按 `Ctrl-S`，PNG 截图会保存到 Mac 桌面。
+Click the screenshot button or press `Ctrl-S` to save a PNG to your Mac desktop.
 
-iPhone、iPad 和 Apple Watch 默认按真机屏幕的物理尺寸显示，使用当前显示器报告的尺寸换算。Duo 的内外屏分别计算。如果分屏放不下完整机身，预览会等比缩小。放大分屏最多恢复到真机大小，也可以用右上角的缩放按钮手动放大。缺少物理尺寸数据时优先采用设备的逻辑尺寸，两者均缺失时按分屏大小适配。
+By default, iPhone, iPad, and Apple Watch previews use the dimensions reported by your monitor to match the physical size of the device screen. The Duo’s inner and outer screens are sized separately. If the device frame is too large for the pane, the preview scales down to fit. Enlarging the pane brings it back up to actual size. Use the zoom controls in the upper right to go larger. If physical dimensions are unavailable, the preview uses the device’s logical screen size, then falls back to fitting the pane.
 
-当多个 Rex 窗口分处不同显示器时，后台启动的预览可能暂用逻辑尺寸。聚焦该分屏或将鼠标移入预览后，会按所在显示器重新计算。
+When Rex windows are open on different monitors, a preview opened in the background may initially use the logical screen size. Focus the pane or move the pointer over the preview to recalculate its size for that monitor.
 
-## 命令行
+## Command line
 
-| 命令 | 用途 |
+| Command | What it does |
 | --- | --- |
-| `rex-native-sim` | 在当前分屏恢复上次选择的设备。首次使用时，如果只有一台模拟器已开机，会自动连接它 |
-| `rex-native-sim "iPhone 17"` | 按名称连接已开机的设备。同名设备可用 UDID 区分 |
-| `rex-native-sim --list` | 以 JSON 列出设备名、UDID、系统版本和启动状态 |
-| `rex-native-sim --help` / `rex-native-sim --version` | 查看命令帮助或已安装版本 |
+| `rex-native-sim` | Reopens the last selected device in the current pane. On first use, it connects automatically if exactly one simulator is running. |
+| `rex-native-sim "iPhone 17"` | Connects to a running simulator by name. Use its UDID if several devices share the same name. |
+| `rex-native-sim --list` | Lists device names, UDIDs, OS versions, and boot states as JSON. |
+| `rex-native-sim --help` / `rex-native-sim --version` | Prints the command help or the installed version. |
 
-分屏方向和宽度可通过 `rex split` 调整。[Rex CLI 文档](https://www.superlogical.com/rex/docs/reference/cli)
+Use `rex split` to adjust the pane direction and width. [Rex CLI reference](https://www.superlogical.com/rex/docs/reference/cli)
 
-## 卸载
+## Uninstall
 
-如果安装时设置过 `REX_NATIVE_SIM_PREFIX`、`REX_CONFIG` 或 `XDG_CONFIG_HOME`，卸载前请将相应环境变量设为安装时的值。
+If you set `REX_NATIVE_SIM_PREFIX`, `REX_CONFIG`, or `XDG_CONFIG_HOME` during installation, use the same values when uninstalling.
 
-**脚本安装**可在任意目录下载并运行卸载命令。
+**Script installation.** Run this command from any directory.
 
 ```sh
 installer=$(curl -fsSL https://github.com/aalexlin/rex-native-sim/releases/latest/download/install.sh) && sh -c "$installer" install.sh --uninstall
 ```
 
-**Homebrew 安装**可运行 `rex-native-sim-setup --remove && brew uninstall --formula aalexlin/rex-native-sim/rex-native-sim`。
+**Homebrew installation.** Run `rex-native-sim-setup --remove && brew uninstall --formula aalexlin/rex-native-sim/rex-native-sim`.
 
-## 常见问题
+## FAQ
 
-### 安装后找不到 `rex-native-sim`？
+### Why can’t my shell find `rex-native-sim` after installation?
 
-脚本默认安装到 `~/.local/bin`。可以运行 `~/.local/bin/rex-native-sim --version` 确认安装，再将该目录加入 `PATH`。
+The script installs to `~/.local/bin` by default. Run `~/.local/bin/rex-native-sim --version` to verify the installation, then add that directory to your `PATH`.
 
-### 打开菜单时看到 `This Rex version does not provide a device picker`？
+### Why does the menu say `This Rex version does not provide a device picker`?
 
-运行 `rex server status` 检查实际运行的 Server 版本。客户端和 Server 可以分别更新，在 **Settings → Server** 更新或重启服务后，再打开菜单。[Rex 客户端发行说明](https://blob.superlogical.com/public/changelog/mac/0.1.0-preview.32.json) · [Rex 设置说明](https://www.superlogical.com/rex/docs/reference/mac-settings)
+Run `rex server status` to check which server version is running. The client and server can be updated separately. Update or restart the server in **Settings → Server**, then reopen the menu. [Rex client release notes](https://blob.superlogical.com/public/changelog/mac/0.1.0-preview.32.json) · [Rex settings reference](https://www.superlogical.com/rex/docs/reference/mac-settings)
 
-### 如何指定 Xcode？
+### How do I select an Xcode installation?
 
-即使 `xcode-select` 当前指向 Command Line Tools，工具也会自动查找完整版 Xcode。装有多套 Xcode 时，在运行安装脚本前执行 `export DEVELOPER_DIR="/Volumes/Dev/Xcode.app"`，将路径换成要使用的 Xcode。之后从 Rex 打开预览也会沿用这个路径。
+The tool looks for a full Xcode installation even when `xcode-select` points to Command Line Tools. If you have several copies of Xcode, run `export DEVELOPER_DIR="/Volumes/Dev/Xcode.app"` with your preferred path before running the installer. Previews launched from Rex will use that path too.
 
-### 如何指定 Rex 配置路径？
+### How do I use a different Rex configuration path?
 
-安装器默认维护 `~/.config/rex/init.lua`，也支持 `REX_CONFIG` 和 `XDG_CONFIG_HOME`。如果安装时 Rex 没有运行，配置会在下次启动时生效。
+The installer updates `~/.config/rex/init.lua` by default and honors `REX_CONFIG` and `XDG_CONFIG_HOME`. If Rex is closed during installation, the configuration takes effect the next time you open it.
 
-## 工作原理
+## How it works
 
-Rex 设备选择器将所选设备的 UDID 交给 Swift 预览进程。进程从模拟器的 IOSurface 读取画面，用 Core Image 合成屏幕与机身，再通过 Kitty 图形协议绘制到分屏。输入沿相反方向传递，鼠标位置会换算为设备屏幕上的触摸坐标。整个过程在本机完成，无需修改 App。
+The Rex device picker passes the selected simulator’s UDID to a Swift preview process. It reads the simulator screen from an IOSurface, composites the screen and device frame with Core Image, and draws the result in the pane using the Kitty graphics protocol. For input, it maps mouse positions in the pane to touch coordinates on the device. Everything runs locally and works with your existing app.
 
-共享内存模式以每秒 60 帧为采样目标，回退到压缩传输时上限为每秒 30 帧。项目使用 CoreSimulator 和 SimulatorKit 私有接口，升级 Xcode 后可能需要适配。已验证的设备包括 iPhone 17 Pro Max（iOS 26.3）、iPad Pro 13 英寸 M5（iPadOS 26.2）和 Apple Watch Series 12（watchOS 27.0）。
+Shared-memory mode targets 60 frames per second. The compressed fallback is capped at 30. The tool uses private CoreSimulator and SimulatorKit interfaces, so Xcode updates may require changes. Tested devices include iPhone 17 Pro Max (iOS 26.3), iPad Pro 13-inch M5 (iPadOS 26.2), and Apple Watch Series 12 (watchOS 27.0).
 
-## 从源码构建
+## Build from source
 
-先在 Xcode 中启动目标模拟器，再在本机 Rex 终端构建并打开预览。将最后一行的 `iPhone 17` 换成已启动设备的名称或 UDID。
+Start the target simulator in Xcode, then build and open the preview from a local Rex terminal. Replace `iPhone 17` in the last command with the name or UDID of your running simulator.
 
 ```sh
 git clone https://github.com/aalexlin/rex-native-sim.git
@@ -107,8 +107,10 @@ make test
 rex split --split=right -- "$PWD/rex-native-sim" "iPhone 17"
 ```
 
-设备连接与输入见 [Sources/Simulator](Sources/Simulator)，画面合成与刷新见 [Sources/Viewer](Sources/Viewer)，终端输入与图像传输见 [Sources/Terminal](Sources/Terminal)。`make package` 会在 `dist/` 生成源码包、校验文件、安装器和 Homebrew formula。[发布流程](.github/workflows/build.yml)
+Device connections and simulator input live in [Sources/Simulator](Sources/Simulator), frame composition and refresh in [Sources/Viewer](Sources/Viewer), and terminal input and image transport in [Sources/Terminal](Sources/Terminal).
 
-## 许可证
+Run `make package` to generate the source archive, checksum file, installer, and Homebrew formula in `dist/`. [Release workflow](.github/workflows/build.yml)
 
-本项目采用 [MIT 许可证](LICENSE)。
+## License
+
+This project uses the [MIT License](LICENSE).

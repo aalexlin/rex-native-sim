@@ -77,6 +77,34 @@ struct SimulatorZoom {
     }
 }
 
+enum PreviewQuality: String, CaseIterable {
+    case smooth, balanced, high
+
+    var title: String { rawValue.capitalized }
+
+    static var preferred: Self {
+        UserDefaults(suiteName: "rex-sim")?.string(forKey: "previewQuality").flatMap(Self.init(rawValue:)) ?? .balanced
+    }
+
+    func save() {
+        UserDefaults(suiteName: "rex-sim")?.set(rawValue, forKey: "previewQuality")
+    }
+
+    func raster(for size: CGSize, family: DeviceFamily) -> CGSize {
+        let shortSide = min(size.width, size.height)
+        let longSide = max(size.width, size.height)
+        let tablet = family == .tablet
+        let limits: (short: CGFloat, long: CGFloat)
+        if self == .high {
+            limits = tablet ? (2048, 3072) : (1280, 2560)
+        } else {
+            limits = tablet ? (1600, 2560) : (720, 1500)
+        }
+        let sampling = min(1, limits.short / shortSide, limits.long / longSide) * (self == .smooth ? 0.65 : 1)
+        return CGSize(width: max(1, round(size.width * sampling)), height: max(1, round(size.height * sampling)))
+    }
+}
+
 struct ViewTransition {
     let start: Double, duration: Double
     let fromZoom, toZoom, fromAngle: CGFloat
@@ -96,11 +124,12 @@ struct Layout {
     var hasChrome = false
     var zoomPercent: CGFloat = 100, angle: CGFloat = 0
 
-    static func fit(_ tty: PaneSize, _ source: CGSize, _ ratio: CGSize, nativeScreenSize: CGSize? = nil, zoom: SimulatorZoom = SimulatorZoom(), family: DeviceFamily = .phone) -> Layout {
-        fit(tty, source, ratio, nativeScreenSize: nativeScreenSize, percent: CGFloat(zoom.percent), angle: 0, family: family)
+    static func fit(_ tty: PaneSize, _ source: CGSize, _ ratio: CGSize, nativeScreenSize: CGSize? = nil, zoom: SimulatorZoom = SimulatorZoom(), family: DeviceFamily = .phone, quality: PreviewQuality = .balanced) -> Layout {
+        fit(tty, source, ratio, nativeScreenSize: nativeScreenSize, percent: CGFloat(zoom.percent), angle: 0,
+            family: family, quality: quality)
     }
 
-    static func fit(_ tty: PaneSize, _ source: CGSize, _ ratio: CGSize, nativeScreenSize: CGSize? = nil, percent: CGFloat, angle: CGFloat, family: DeviceFamily = .phone) -> Layout {
+    static func fit(_ tty: PaneSize, _ source: CGSize, _ ratio: CGSize, nativeScreenSize: CGSize? = nil, percent: CGFloat, angle: CGFloat, family: DeviceFamily = .phone, quality: PreviewQuality = .balanced) -> Layout {
         guard tty.columns > 0, tty.viewportRows > 0, source.width > 0, source.height > 0 else { return Layout() }
         let cw = tty.cellWidth
         let ch = tty.cellHeight
@@ -130,16 +159,10 @@ struct Layout {
         let rows = tty.viewportRows - 2 * marginY
         let y = tty.topRows + marginY
         let box = CGRect(x: CGFloat(x) * cw, y: CGFloat(y) * ch, width: CGFloat(cols) * cw, height: CGFloat(rows) * ch)
-        let shortSide = min(box.width, box.height)
-        let longSide = max(box.width, box.height)
-        // Match tablet pane pixels up to a 16 MiB RGBA frame in either orientation.
-        let sampling = family == .tablet
-            ? min(1, 1600 / shortSide, 2560 / longSide)
-            : min(1, 720 / shortSide, 1500 / longSide)
         return Layout(
             column: x, row: y, columns: cols, rows: rows, box: box,
             screen: CGRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h),
-            raster: CGSize(width: max(1, round(box.width * sampling)), height: max(1, round(box.height * sampling))),
+            raster: quality.raster(for: box.size, family: family),
             family: family, hasChrome: chrome, zoomPercent: percent, angle: angle)
     }
 

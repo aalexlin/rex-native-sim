@@ -178,6 +178,19 @@ private func checkTerminalDisplayChanges() {
     precondition(screen(a.id, [b, moved]) == right.id)
     precondition(screen(nil, [b, moved]) == right.id)
 
+    // A 2x laptop and a 1x external monitor both have Rex windows, including
+    // hidden title-bar-sized windows. Resolve the host before any mouse input.
+    let retina = TerminalDisplay.Screen(id: 3, bounds: CGRect(x: 0, y: 0, width: 1512, height: 982), backingScale: 2)
+    let preview = TerminalDisplay.Window(id: 30, owner: 1, bounds: CGRect(x: 0, y: 33, width: 1512, height: 870))
+    let strip = TerminalDisplay.Window(id: 40, owner: 1, bounds: CGRect(x: -1200, y: 0, width: 1200, height: 30))
+    func startupScreen(_ pixels: CGSize) -> CGDirectDisplayID? {
+        TerminalDisplay.screen(for: nil, windows: [strip, a, preview], screens: [left, retina], panePixels: pixels)?.id
+    }
+    precondition(startupScreen(CGSize(width: 2992, height: 1540)) == retina.id)
+    precondition(startupScreen(CGSize(width: 1442, height: 1540)) == retina.id)
+    precondition(startupScreen(CGSize(width: 680, height: 550)) == nil)
+    precondition(startupScreen(CGSize(width: 4000, height: 2500)) == nil)
+
     var measurements = PaneMeasurements()
     let grid = PaneSize(columns: 100, rows: 100)
     precondition(measurements.resize(grid) == grid && measurements.requestPixels(at: 0))

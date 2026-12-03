@@ -10,6 +10,7 @@ final class TerminalDisplay {
     }
     struct Screen {
         let id: CGDirectDisplayID, bounds: CGRect
+        var backingScale: CGFloat = 1
     }
     struct Measurement: Equatable {
         let id: CGDirectDisplayID, renderPixels: CGSize, desktopSize: CGSize
@@ -113,7 +114,7 @@ final class TerminalDisplay {
         return true
     }
 
-    static func screen(for window: CGWindowID?, windows: [Window], screens: [Screen]) -> Screen? {
+    static func screen(for window: CGWindowID?, windows: [Window], screens: [Screen], panePixels: CGSize = .zero) -> Screen? {
         if screens.count == 1 { return screens[0] }
         let candidates = window.map { id in windows.filter { $0.id == id } } ?? windows
         var common: Screen?
@@ -124,21 +125,33 @@ final class TerminalDisplay {
                 let area = overlap.width * overlap.height
                 if area > largest { best = screen; largest = area }
             }
-            guard let best, common == nil || common?.id == best.id else { return nil }
+            guard let best else { continue }
+            // At startup there may be no focus event. A terminal cannot be larger
+            // than its enclosing window, whose Quartz bounds are in desktop points.
+            if window == nil,
+               panePixels.width > ceil(candidate.bounds.width * best.backingScale) ||
+               panePixels.height > ceil(candidate.bounds.height * best.backingScale) { continue }
+            guard common == nil || common?.id == best.id else { return nil }
             common = best
         }
         return common
     }
 
-    func measurement() -> Measurement? {
+    func measurement(panePixels: CGSize) -> Measurement? {
         forgetMovedWindow()
         var displays = [CGDirectDisplayID](repeating: 0, count: 32)
         var count: UInt32 = 0
         guard CGGetActiveDisplayList(UInt32(displays.count), &displays, &count) == .success, count > 0 else { return nil }
         multipleDisplays = count > 1
-        let screens = displays.prefix(Int(count)).map { Screen(id: $0, bounds: CGDisplayBounds($0)) }
+        let screens = displays.prefix(Int(count)).compactMap { id -> Screen? in
+            let bounds = CGDisplayBounds(id)
+            guard let mode = CGDisplayCopyDisplayMode(id), max(bounds.width, bounds.height) > 0 else { return nil }
+            let scale = CGFloat(max(mode.pixelWidth, mode.pixelHeight)) / max(bounds.width, bounds.height)
+            return Screen(id: id, bounds: bounds, backingScale: scale)
+        }
         // Other Spaces can contain the block even when only one Rex window is on screen.
-        guard let screen = Self.screen(for: window, windows: multipleDisplays ? windows(onScreenOnly: false) : [], screens: screens),
+        guard let screen = Self.screen(for: window, windows: multipleDisplays ? windows(onScreenOnly: false) : [],
+                                       screens: screens, panePixels: panePixels),
               let mode = CGDisplayCopyDisplayMode(screen.id) else { return nil }
         let pixels = CGSize(width: mode.pixelWidth, height: mode.pixelHeight)
         let density = Self.pixelsPerInch(renderPixels: pixels, millimeters: CGDisplayScreenSize(screen.id),
@@ -214,9 +227,10 @@ enum Terminal {
         write("\(esc)[?2031l\(esc)[?1016l\(esc)[?1006l\(esc)[?1003l\(esc)[?2004l\(esc)[?1004l\(esc)[?25h\(esc)[?1049l")
         flush()
     }
-    static func place(_ l: Layout, _ id: Int) {
+    static func place(_ l: Layout, _ id: Int, zIndex: Int = 0) {
+        let layer = zIndex == 0 ? "" : ",z=\(zIndex)"
         write(
-            "\(esc)7\(esc)[\(l.row+1);\(l.column+1)H\(esc)_Ga=p,i=\(id),p=1,c=\(l.columns),r=\(l.rows),C=1,q=2\(esc)\\\(esc)8"
+            "\(esc)7\(esc)[\(l.row+1);\(l.column+1)H\(esc)_Ga=p,i=\(id),p=1,c=\(l.columns),r=\(l.rows),C=1,q=2\(layer)\(esc)\\\(esc)8"
         )
     }
     static func remove(_ id: Int, release: Bool = true) {
@@ -248,9 +262,9 @@ enum Terminal {
             return true
         }
     }
-    static func upload(_ pixels: Data, _ l: Layout, _ id: Int, replacing previous: Int) -> Bool {
+    static func upload(_ pixels: Data, _ l: Layout, _ id: Int, replacing previous: Int, zIndex: Int = 0) -> Bool {
         guard transmit(pixels, l, id) else { return false }
-        place(l, id)
+        place(l, id, zIndex: zIndex)
         remove(previous)
         return fflush(stdout) == 0
     }

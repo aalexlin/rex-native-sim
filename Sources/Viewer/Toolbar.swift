@@ -44,14 +44,15 @@ struct ToolbarTheme: Equatable {
     }
 }
 
-enum ToolbarGroup { case devicePicker, zoom, bottom }
+enum ToolbarGroup { case devicePicker, quality, zoom, bottom }
 
 enum ToolbarAction: CaseIterable {
-    case pickDevice
+    case pickDevice, previewQuality
     case home, lock, crown, sideButton, screenshot, rotateLeft, zoomOut, zoomReset, zoomIn
     var symbol: String {
         switch self {
         case .pickDevice: return "ipad.and.iphone"
+        case .previewQuality: return "speedometer"
         case .home: return "house"
         case .lock: return "lock"
         case .crown: return "digitalcrown.press"
@@ -89,16 +90,19 @@ enum ToolbarAction: CaseIterable {
     private static let maxButtonColumns = 5
     var group: ToolbarGroup {
         if self == .pickDevice { return .devicePicker }
+        if self == .previewQuality { return .quality }
         return Self.topActions.contains(self) ? .zoom : .bottom
     }
 
     func columns(in count: Int, family: DeviceFamily = .phone) -> Range<Int> {
         let pickerWidth = min(Self.maxButtonColumns, count / 4)
+        let qualityWidth = count >= 12 ? pickerWidth : 0
         if self == .pickDevice { return 0..<pickerWidth }
+        if self == .previewQuality { return pickerWidth..<(pickerWidth + qualityWidth) }
         if group == .zoom {
             let actions = count >= 3 ? Self.topActions : [.zoomOut, .zoomIn]
             guard count >= 2, let index = actions.firstIndex(of: self) else { return 0..<0 }
-            let width = min(Self.maxButtonColumns, (count - pickerWidth) / actions.count)
+            let width = min(Self.maxButtonColumns, (count - pickerWidth - qualityWidth) / actions.count)
             let start = count - (actions.count - index) * width
             return start..<(start + width)
         }
@@ -112,6 +116,7 @@ enum ToolbarAction: CaseIterable {
     }
     static func hit(_ tty: PaneSize, column: Int, row: Int, family: DeviceFamily = .phone) -> Self? {
         allCases.first {
+            if $0 == .previewQuality && tty.viewportRows < PreviewQuality.allCases.count { return false }
             let rows = $0.group != .bottom ? 0..<tty.topRows : tty.toolbarRow..<(tty.toolbarRow + tty.buttonRows)
             return rows.contains(row) && $0.columns(in: tty.columns, family: family).contains(column)
         }
@@ -165,6 +170,9 @@ enum ToolbarAction: CaseIterable {
         let actions: [Self]
         switch group {
         case .devicePicker: actions = [.pickDevice]
+        case .quality:
+            guard tty.viewportRows >= PreviewQuality.allCases.count else { return Layout() }
+            actions = [.previewQuality]
         case .zoom: actions = topActions
         case .bottom: actions = bottomActions(for: family)
         }
@@ -224,12 +232,76 @@ enum ToolbarAction: CaseIterable {
             }
             switch group {
             case .devicePicker: drawGroup([.pickDevice])
+            case .quality: drawGroup([.previewQuality])
             case .zoom: drawGroup(topActions)
             case .bottom:
                 let actions = bottomActions(for: family)
                 drawGroup(actions.filter { $0 != .rotateLeft })
                 if actions.contains(.rotateLeft) { drawGroup([.rotateLeft]) }
             }
+        }
+    }
+}
+
+struct PreviewQualityMenu {
+    let placement: Layout
+    private let optionRows: Int
+
+    init?(_ tty: PaneSize) {
+        let button = ToolbarAction.layout(tty, group: .quality)
+        guard button.columns > 0 else { return nil }
+        optionRows = min(2, tty.viewportRows / PreviewQuality.allCases.count)
+        let rows = optionRows * PreviewQuality.allCases.count
+        let columns = min(18, tty.columns)
+        let cellPixels = button.raster.width / CGFloat(button.columns)
+        placement = Layout(column: min(button.column, tty.columns - columns), row: tty.topRows, columns: columns, rows: rows,
+                           raster: CGSize(width: round(CGFloat(columns) * cellPixels),
+                                          height: max(1, round(CGFloat(rows) * tty.cellHeight / tty.cellWidth * cellPixels))))
+    }
+
+    func option(column: Int, row: Int) -> PreviewQuality? {
+        guard (placement.column..<(placement.column + placement.columns)).contains(column),
+              (placement.row..<(placement.row + placement.rows)).contains(row) else { return nil }
+        return PreviewQuality.allCases[(row - placement.row) / optionRows]
+    }
+
+    func pixels(selected: PreviewQuality, hovered: PreviewQuality?, theme: ToolbarTheme) -> Data? {
+        toolbarPixels(placement) { _, height in
+            let width = CGFloat(placement.columns * 8)
+            let bounds = CGRect(x: 0.5, y: 0.5, width: width - 1, height: height - 1)
+            let background = NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7)
+            theme.background.setFill()
+            background.fill()
+            let rowHeight = height / CGFloat(PreviewQuality.allCases.count)
+            let highlightInset = min(3, rowHeight / 4)
+            let font = NSFont.systemFont(ofSize: min(14, rowHeight * 0.7))
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: font, .foregroundColor: theme.ink, .paragraphStyle: paragraph,
+            ]
+            NSGraphicsContext.saveGraphicsState()
+            background.addClip()
+            for (index, quality) in PreviewQuality.allCases.enumerated() {
+                let top = height - CGFloat(index) * rowHeight
+                if quality == hovered {
+                    theme.border.setFill()
+                    let row = CGRect(x: 0, y: top - rowHeight, width: width, height: rowHeight)
+                    let highlight = row.insetBy(dx: highlightInset, dy: highlightInset)
+                    NSBezierPath(roundedRect: highlight, xRadius: 4, yRadius: 4).fill()
+                }
+                let title = NSAttributedString(string: quality.title, attributes: attributes)
+                let titleHeight = title.size().height
+                let y = top - (rowHeight + titleHeight) / 2
+                title.draw(in: CGRect(x: 11, y: y, width: width - 38, height: titleHeight))
+                if quality == selected {
+                    NSAttributedString(string: "✓", attributes: attributes).draw(at: CGPoint(x: width - 23, y: y))
+                }
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            theme.border.setStroke()
+            background.lineWidth = 1
+            background.stroke()
         }
     }
 }
@@ -241,7 +313,9 @@ struct ToolbarMessage {
 
     init?(_ text: String, in tty: PaneSize, ink: NSColor, centered: Bool = false) {
         let buttons = ToolbarAction.layout(tty, group: .zoom)
-        let left = centered ? 0 : CGFloat(ToolbarAction.pickDevice.columns(in: tty.columns).upperBound * 8)
+        let picker = ToolbarAction.layout(tty, group: .devicePicker)
+        let quality = ToolbarAction.layout(tty, group: .quality)
+        let left = centered ? 0 : CGFloat(max(picker.columns, quality.column + quality.columns) * 8)
         let right = centered ? CGFloat(tty.columns * 8) : CGFloat(buttons.column * 8) - 4
         let available = right - left
         guard available >= 8, buttons.columns > 0 else { return nil }

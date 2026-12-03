@@ -29,7 +29,7 @@ final class FrameRenderer {
     }
 
     func render(_ image: CIImage, in layout: Layout, orientation: DeviceOrientation,
-                active: ChromeButton?, pressed: Bool) -> Data? {
+                active: ChromeButton?, pressed: Bool, quality: PreviewQuality = .balanced) -> Data? {
         let extent = image.extent
         guard !extent.isEmpty, !extent.isInfinite, !layout.box.isEmpty,
               layout.raster.width >= 1, layout.raster.height >= 1 else { return nil }
@@ -72,7 +72,8 @@ final class FrameRenderer {
 
         let transform = CGAffineTransform(a: screen.width / extent.width, b: 0, c: 0, d: screen.height / extent.height,
                                           tx: screen.minX, ty: screen.minY).translatedBy(x: -extent.minX, y: -extent.minY)
-        let display = layout.family == .tablet && (transform.a < 1 || transform.d < 1)
+        let betterDownsampling = quality == .high || (quality == .balanced && layout.family == .tablet)
+        let display = betterDownsampling && (transform.a < 1 || transform.d < 1)
             ? image.transformed(by: transform, highQualityDownsample: true)
             : image.transformed(by: transform)
         var frame = display

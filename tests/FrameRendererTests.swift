@@ -100,6 +100,28 @@ func checkRotatedFrameResolution() {
             precondition(layout.raster == pose.size(expected))
         }
     }
+    let qualityPane = PaneSize(columns: 200, rows: 206, pixelsWide: 3200, pixelsHigh: 3296)
+    for family in [DeviceFamily.phone, .tablet, .watch] {
+        for pose in [DeviceOrientation.portrait, .landscapeLeft] {
+            let displayed = pose.size(size)
+            let layouts = PreviewQuality.allCases.map {
+                Layout.fit(qualityPane, displayed, CGSize(width: 1, height: 1), family: family, quality: $0)
+            }
+            let balanced = layouts[1]
+            let center = CGPoint(x: balanced.screen.midX, y: balanced.screen.midY)
+            precondition(layouts[0].raster.width < balanced.raster.width && balanced.raster.width < layouts[2].raster.width)
+            for layout in layouts {
+                precondition(layout.box == balanced.box && layout.screen == balanced.screen)
+                precondition(layout.touchPoint(center, clamp: false) == CGPoint(x: 0.5, y: 0.5))
+                precondition(layout.raster.width <= layout.box.width && layout.raster.height <= layout.box.height)
+            }
+        }
+    }
+    for quality in PreviewQuality.allCases {
+        let layout = Layout.fit(largePane, size, CGSize(width: 1, height: 1), quality: quality)
+        let pixels = renderer.render(stripes, in: layout, orientation: .portrait, active: nil, pressed: false, quality: quality)
+        precondition(pixels?.count == Int(layout.raster.width * layout.raster.height) * 4)
+    }
 }
 
 func checkViewTransition() {

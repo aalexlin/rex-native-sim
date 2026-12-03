@@ -14,7 +14,7 @@ source_dir="rex-native-sim-$version"
 mkdir "$stage/$source_dir"
 # Package tracked build inputs from the working tree, excluding local binaries and caches.
 git ls-files -- Makefile Sources lua tests ThirdPartyNotices.txt README.md > "$stage/files"
-printf '%s\n' LICENSE README.en.md scripts/rex-native-sim-setup scripts/with-xcode.sh scripts/update.py >> "$stage/files"
+printf '%s\n' LICENSE README.zh-CN.md scripts/rex-native-sim-setup scripts/with-xcode.sh scripts/update.py >> "$stage/files"
 export COPYFILE_DISABLE=1
 tar -cf "$stage/inputs.tar" -T "$stage/files"
 tar -xf "$stage/inputs.tar" -C "$stage/$source_dir"
