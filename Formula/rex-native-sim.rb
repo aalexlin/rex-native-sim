@@ -1,9 +1,9 @@
 class RexNativeSim < Formula
   desc "View and control Apple simulators in a Rex pane"
   homepage "https://github.com/aalexlin/rex-native-sim"
-  url "https://github.com/aalexlin/rex-native-sim/releases/download/v0.1.0/rex-native-sim-0.1.0-source.tar.gz"
-  version "0.1.0"
-  sha256 "4d486505b508bc1ccee12d113e12fd1f9632cf27b5f7241ce3897c3dbe500b36"
+  url "https://github.com/aalexlin/rex-native-sim/releases/download/v0.1.1/rex-native-sim-0.1.1-source.tar.gz"
+  version "0.1.1"
+  sha256 "373336755f99510df1c23ac36c2d31b2c57acff2128eeb1e6b464a3a7eb7f607"
   license "MIT"
 
   depends_on arch: :arm64
