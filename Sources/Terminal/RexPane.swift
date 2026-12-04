@@ -8,7 +8,9 @@ final class RexPane {
     let selectionDescriptor: Int32
     private var picker: Process?
     private var closeObserver: Process?
-    private var windowChanges: FileHandle?
+    private var changes: FileHandle?
+    private var windowMoved = false
+    private(set) var hasIOSOwner = false
     private let leaseLock = NSLock()
     private let leases = NSHashTable<PreviewLease>.weakObjects()
     private var closed = false
@@ -32,19 +34,48 @@ final class RexPane {
     // Resolve the full block ID on layout changes, including moves between sessions.
     func observeClose(block: String) {
         let script = """
-            local session, window
+            local session, window, owner, ios
+            local function updatePlatform()
+                local clients = owner and rex.call("client.list")
+                local mobile = false
+                for _, client in ipairs(clients and clients.clients or {}) do
+                    if client.client_id == owner and client.info then
+                        mobile = client.info.platform == "ios"
+                        break
+                    end
+                end
+                if mobile ~= ios then print(mobile and "I" or "D") end
+                ios = mobile
+            end
+            local function readOwner()
+                -- The global event stream can resolve moves across sessions, but a
+                -- block inspection needs its own session-scoped connection.
+                local r = rex.exec({rex.args.cli, "--autostart=false", "block", "inspect", rex.args.block, "--json"}, {timeout = 3})
+                local snapshot = r and r.ok and rex.json.decode(r.stdout)
+                owner = snapshot and snapshot.block and snapshot.block.owner
+                updatePlatform()
+            end
             local function check()
                 local response = rex.call("target.resolve", {kinds = {"block"}, queries = {rex.args.block}})
                 local result = response and response.results and response.results[1]
                 if result and result.status == "not_found" then rex.stop(42) end
                 if result and result.target then
                     local target = result.target
-                    if session and (target.session_id ~= session or target.window_id ~= window) then print("moved") end
-                    session, window = target.session_id, target.window_id
+                    if target.session_id ~= session or target.window_id ~= window then
+                        if session then print("M") end
+                        session, window = target.session_id, target.window_id
+                        readOwner()
+                    end
                 end
             end
             rex.on("session_view_changed", function(ctx)
                 if not session or ctx.session_id == session then check() end
+            end)
+            rex.on("block_owner_changed", function(ctx, ev)
+                if ev.block_id == rex.args.block or ctx.block_id == rex.args.block then readOwner() end
+            end)
+            rex.on("client_changed", function(_, ev)
+                if ev.client and ev.client.client_id == owner then updatePlatform() end
             end)
             rex.after(0.05, check)
             """
@@ -52,8 +83,13 @@ final class RexPane {
         let changes = Pipe()
         let reader = changes.fileHandleForReading
         let canReadChanges = fcntl(reader.fileDescriptor, F_SETFL, O_NONBLOCK) == 0
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["rex", "--autostart=false", "do", "--all", "-e", script, "block=" + block]
+        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
+        let cli = paths.map { URL(fileURLWithPath: String($0)).appendingPathComponent("rex") }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+            ?? URL(fileURLWithPath: "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
+        guard let data = try? JSONEncoder().encode(["block": block, "cli": cli.path]) else { return }
+        process.executableURL = cli
+        process.arguments = ["--autostart=false", "do", "--all", "-e", script, "--args", String(decoding: data, as: UTF8.self)]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = canReadChanges ? changes : FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -64,16 +100,34 @@ final class RexPane {
         }
         if (try? process.run()) != nil {
             closeObserver = process
-            if canReadChanges { windowChanges = reader }
+            if canReadChanges { self.changes = reader }
+        }
+    }
+
+    func readChanges() {
+        guard let changes else { return }
+        var bytes = [UInt8](repeating: 0, count: 256)
+        while true {
+            let count = read(changes.fileDescriptor, &bytes, bytes.count)
+            if count <= 0 {
+                if count == 0 { self.changes = nil; hasIOSOwner = false }
+                return
+            }
+            for byte in bytes.prefix(count) {
+                switch byte {
+                case 73: hasIOSOwner = true  // I
+                case 68: hasIOSOwner = false // D
+                case 77: windowMoved = true  // M
+                default: break
+                }
+            }
         }
     }
 
     func takeWindowChange() -> Bool {
-        guard let windowChanges else { return false }
-        var bytes = [UInt8](repeating: 0, count: 256)
-        var changed = false
-        while read(windowChanges.fileDescriptor, &bytes, bytes.count) > 0 { changed = true }
-        return changed
+        readChanges()
+        defer { windowMoved = false }
+        return windowMoved
     }
 
     private static func path(for block: String, legacy: Bool = false) -> String? {

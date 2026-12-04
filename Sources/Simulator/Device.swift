@@ -401,6 +401,27 @@ final class Device {
         return input.setButton(page: page, code: code, down: false)
     }
 
+    func swipeHorizontally(left: Bool, orientation: DeviceOrientation) -> Bool {
+        func point(step: Int) -> CGPoint {
+            let progress = CGFloat(step) / 8
+            let x = left ? 0.8 - 0.6 * progress : 0.2 + 0.6 * progress
+            return orientation.devicePoint(CGPoint(x: x, y: 0.5))
+        }
+        var last = point(step: 0)
+        guard touch(.leftMouseDown, at: last) else { return false }
+        var moved = false
+        for step in 1...8 {
+            // SimulatorKit can discard moves sent too soon after the previous sample.
+            Thread.sleep(forTimeInterval: 0.025)
+            let next = point(step: step)
+            if touch(.leftMouseDragged, at: next) {
+                last = next
+                moved = true
+            }
+        }
+        return touch(.leftMouseUp, at: last) && moved
+    }
+
     func turnCrown(by delta: Double) -> Bool {
         family == .watch && input.turnCrown(by: delta)
     }

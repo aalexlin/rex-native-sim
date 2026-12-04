@@ -48,7 +48,7 @@ enum ToolbarGroup { case devicePicker, quality, zoom, bottom }
 
 enum ToolbarAction: CaseIterable {
     case pickDevice, previewQuality
-    case home, lock, crown, sideButton, screenshot, rotateLeft, zoomOut, zoomReset, zoomIn
+    case home, lock, crown, sideButton, screenshot, rotateLeft, swipeLeft, swipeRight, zoomOut, zoomReset, zoomIn
     var symbol: String {
         switch self {
         case .pickDevice: return "ipad.and.iphone"
@@ -59,6 +59,8 @@ enum ToolbarAction: CaseIterable {
         case .sideButton: return "applewatch.side.button.arrow.left"
         case .screenshot: return "camera.viewfinder"
         case .rotateLeft: return "rotate.left"
+        case .swipeLeft: return "arrow.left"
+        case .swipeRight: return "arrow.right"
         case .zoomOut: return "minus.magnifyingglass"
         case .zoomReset: return "1.magnifyingglass"
         case .zoomIn: return "plus.magnifyingglass"
@@ -66,8 +68,10 @@ enum ToolbarAction: CaseIterable {
     }
 
     private static let topActions: [Self] = [.zoomOut, .zoomReset, .zoomIn]
-    static func bottomActions(for family: DeviceFamily) -> [Self] {
-        family == .watch ? [.crown, .sideButton, .screenshot] : [.home, .lock, .screenshot, .rotateLeft]
+    static func bottomActions(for family: DeviceFamily, columns: Int, showsSwipeButtons: Bool = false) -> [Self] {
+        if family == .watch { return [.crown, .sideButton, .screenshot] }
+        let controls: [Self] = [.home, .lock, .screenshot, .rotateLeft]
+        return showsSwipeButtons && columns >= 8 ? controls + [.swipeLeft, .swipeRight] : controls
     }
 
     var usage: UInt32? {
@@ -94,7 +98,7 @@ enum ToolbarAction: CaseIterable {
         return Self.topActions.contains(self) ? .zoom : .bottom
     }
 
-    func columns(in count: Int, family: DeviceFamily = .phone) -> Range<Int> {
+    func columns(in count: Int, family: DeviceFamily = .phone, showsSwipeButtons: Bool = false) -> Range<Int> {
         let pickerWidth = min(Self.maxButtonColumns, count / 4)
         let qualityWidth = count >= 12 ? pickerWidth : 0
         if self == .pickDevice { return 0..<pickerWidth }
@@ -106,19 +110,21 @@ enum ToolbarAction: CaseIterable {
             let start = count - (actions.count - index) * width
             return start..<(start + width)
         }
-        let actions = Self.bottomActions(for: family)
+        let actions = Self.bottomActions(for: family, columns: count, showsSwipeButtons: showsSwipeButtons)
         guard count >= actions.count, let index = actions.firstIndex(of: self) else { return 0..<0 }
         let gap = family != .watch && count > actions.count ? 1 : 0
-        let width = min(Self.maxButtonColumns, (count - gap) / actions.count)
-        let start = (count - actions.count * width - gap) / 2
-        let x = start + index * width + (self == .rotateLeft ? gap : 0)
+        let gaps = actions.contains(.swipeLeft) ? 2 : gap
+        let width = min(Self.maxButtonColumns, (count - gaps) / actions.count)
+        let start = (count - actions.count * width - gaps) / 2
+        let offset = self == .rotateLeft ? gap : (self == .swipeLeft || self == .swipeRight ? gaps : 0)
+        let x = start + index * width + offset
         return x..<(x + width)
     }
-    static func hit(_ tty: PaneSize, column: Int, row: Int, family: DeviceFamily = .phone) -> Self? {
+    static func hit(_ tty: PaneSize, column: Int, row: Int, family: DeviceFamily = .phone, showsSwipeButtons: Bool = false) -> Self? {
         allCases.first {
             if $0 == .previewQuality && tty.viewportRows < PreviewQuality.allCases.count { return false }
             let rows = $0.group != .bottom ? 0..<tty.topRows : tty.toolbarRow..<(tty.toolbarRow + tty.buttonRows)
-            return rows.contains(row) && $0.columns(in: tty.columns, family: family).contains(column)
+            return rows.contains(row) && $0.columns(in: tty.columns, family: family, showsSwipeButtons: showsSwipeButtons).contains(column)
         }
     }
 
@@ -165,7 +171,7 @@ enum ToolbarAction: CaseIterable {
                              width: pixels.width.rounded(), height: pixels.height.rounded())
         icon.draw(in: context.convertToUserSpace(aligned), from: .zero, operation: .sourceOver, fraction: 1)
     }
-    static func layout(_ tty: PaneSize, group: ToolbarGroup = .bottom, family: DeviceFamily = .phone) -> Layout {
+    static func layout(_ tty: PaneSize, group: ToolbarGroup = .bottom, family: DeviceFamily = .phone, showsSwipeButtons: Bool = false) -> Layout {
         let rows = group != .bottom ? tty.topRows : tty.buttonRows
         let actions: [Self]
         switch group {
@@ -174,12 +180,12 @@ enum ToolbarAction: CaseIterable {
             guard tty.viewportRows >= PreviewQuality.allCases.count else { return Layout() }
             actions = [.previewQuality]
         case .zoom: actions = topActions
-        case .bottom: actions = bottomActions(for: family)
+        case .bottom: actions = bottomActions(for: family, columns: tty.columns, showsSwipeButtons: showsSwipeButtons)
         }
-        let first = actions[0].columns(in: tty.columns, family: family)
+        let first = actions[0].columns(in: tty.columns, family: family, showsSwipeButtons: showsSwipeButtons)
         guard !first.isEmpty, tty.rows > 0, rows > 0 else { return Layout() }
         let start = first.lowerBound
-        let columns = actions[actions.count - 1].columns(in: tty.columns, family: family).upperBound - start
+        let columns = actions[actions.count - 1].columns(in: tty.columns, family: family, showsSwipeButtons: showsSwipeButtons).upperBound - start
         let height = max(8, min(72, CGFloat(rows) * 8 * tty.cellHeight / tty.cellWidth))
         // Keep the same layout in 8-unit cells and rasterize at the terminal's pixel density.
         let measured = tty.pixelsWide > 0 && tty.pixelsHigh > 0
@@ -191,12 +197,12 @@ enum ToolbarAction: CaseIterable {
             raster: CGSize(width: rasterWidth, height: max(1, (height * scale).rounded())))
     }
     static func pixels(_ tty: PaneSize, placement: Layout, group: ToolbarGroup = .bottom, pressed: Self?, hovered: Self? = nil, zoom: SimulatorZoom = SimulatorZoom(),
-                       theme: ToolbarTheme = .system, family: DeviceFamily = .phone) -> Data? {
+                       theme: ToolbarTheme = .system, family: DeviceFamily = .phone, showsSwipeButtons: Bool = false) -> Data? {
         toolbarPixels(placement) { context, height in
             let buttonDiameter: CGFloat = 36
             let bh = min(buttonDiameter, height - 2)
             func segment(_ action: Self) -> CGRect {
-                let range = action.columns(in: tty.columns, family: family)
+                let range = action.columns(in: tty.columns, family: family, showsSwipeButtons: showsSwipeButtons)
                 return CGRect(x: CGFloat((range.lowerBound - placement.column) * 8), y: (height - bh) / 2,
                               width: CGFloat(range.count * 8), height: bh)
             }
@@ -235,9 +241,10 @@ enum ToolbarAction: CaseIterable {
             case .quality: drawGroup([.previewQuality])
             case .zoom: drawGroup(topActions)
             case .bottom:
-                let actions = bottomActions(for: family)
-                drawGroup(actions.filter { $0 != .rotateLeft })
+                let actions = bottomActions(for: family, columns: tty.columns, showsSwipeButtons: showsSwipeButtons)
+                drawGroup(actions.filter { $0 != .rotateLeft && $0 != .swipeLeft && $0 != .swipeRight })
                 if actions.contains(.rotateLeft) { drawGroup([.rotateLeft]) }
+                if actions.contains(.swipeLeft) { drawGroup([.swipeLeft, .swipeRight]) }
             }
         }
     }
@@ -310,15 +317,16 @@ struct ToolbarMessage {
     let placement: Layout
     private let label: NSAttributedString
     private let rect: CGRect
+    private let background: NSColor?
+    var overlaysPreview: Bool { background != nil }
 
-    init?(_ text: String, in tty: PaneSize, ink: NSColor, centered: Bool = false) {
+    init?(_ text: String, in tty: PaneSize, ink: NSColor, centered: Bool = false, compactBackground: NSColor? = nil) {
         let buttons = ToolbarAction.layout(tty, group: .zoom)
         let picker = ToolbarAction.layout(tty, group: .devicePicker)
         let quality = ToolbarAction.layout(tty, group: .quality)
-        let left = centered ? 0 : CGFloat(max(picker.columns, quality.column + quality.columns) * 8)
-        let right = centered ? CGFloat(tty.columns * 8) : CGFloat(buttons.column * 8) - 4
-        let available = right - left
-        guard available >= 8, buttons.columns > 0 else { return nil }
+        var left = centered ? 0 : CGFloat(max(picker.columns, quality.column + quality.columns) * 8)
+        var right = centered ? CGFloat(tty.columns * 8) : CGFloat(buttons.column * 8) - 4
+        guard buttons.columns > 0 else { return nil }
         let scale = buttons.raster.width / CGFloat(buttons.columns * 8)
         let height = buttons.raster.height / scale
         let style = NSMutableParagraphStyle()
@@ -328,19 +336,35 @@ struct ToolbarMessage {
             .foregroundColor: ink, .paragraphStyle: style,
         ])
         let size = label.size()
+        var row = centered ? max(0, (tty.rows - buttons.rows) / 2) : buttons.row
+        if let compactBackground, right - left < ceil(size.width), tty.viewportRows >= buttons.rows {
+            left = 0
+            right = CGFloat(tty.columns * 8)
+            row = tty.toolbarRow - buttons.rows
+            background = compactBackground
+        } else {
+            background = nil
+        }
+        let available = right - left
+        guard available >= 8 else { return nil }
         let width = min(ceil(size.width), available)
         guard width > 0 else { return nil }
         let x = max(left, min((CGFloat(tty.columns * 8) - width) / 2, right - width))
         let column = Int(floor(x / 8))
         let columns = Int(ceil((x + width) / 8)) - column
-        let row = centered ? max(0, (tty.rows - buttons.rows) / 2) : buttons.row
         placement = Layout(column: column, row: row, columns: columns, rows: buttons.rows,
                            raster: CGSize(width: max(1, (CGFloat(columns * 8) * scale).rounded()), height: buttons.raster.height))
         rect = CGRect(x: x - CGFloat(column * 8), y: (height - size.height) / 2, width: width, height: size.height)
     }
 
     func pixels() -> Data? {
-        toolbarPixels(placement) { _, _ in label.draw(in: rect) }
+        toolbarPixels(placement) { _, _ in
+            if let background {
+                background.setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: -2, dy: -2), xRadius: 3, yRadius: 3).fill()
+            }
+            label.draw(in: rect)
+        }
     }
 }
 

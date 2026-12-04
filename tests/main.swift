@@ -9,6 +9,45 @@ let sizes = [
 let panels = [CGSize(width: 1320, height: 2868), CGSize(width: 2868, height: 1320)]
 func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1e-8 }
 
+// Rex iOS reports a finger swipe as a burst of SGR wheel messages (button 65).
+do {
+    var swipe = WheelSwipe()
+    var phases: [NSEvent.EventType] = []
+    var points: [CGPoint] = []
+    func send(_ phase: NSEvent.EventType, _ point: CGPoint) -> Bool {
+        phases.append(phase)
+        points.append(point)
+        return true
+    }
+    let center = CGPoint(x: 0.5, y: 0.5)
+    swipe.scroll(at: center, down: true, time: 0, send: send)
+    swipe.scroll(at: center, down: true, time: 0.03, send: send)
+    swipe.advance(at: 0.06, send: send)
+    precondition(phases == [.leftMouseDown, .leftMouseDragged, .leftMouseDragged])
+    precondition(points[2].y < points[1].y && points[1].y < center.y)
+    swipe.scroll(at: center, down: false, time: 1, send: send)
+    swipe.advance(at: 1.03, send: send)
+    precondition(phases.suffix(3) == [.leftMouseUp, .leftMouseDown, .leftMouseDragged])
+    precondition(points[3] == points[2] && points[4] == center && points[5].y > center.y)
+    precondition(swipe.deadline! > 1)
+    swipe.finish(send: send)
+    swipe.finish(send: send)
+    precondition(swipe.deadline == nil && phases.count == 7 && phases.last == .leftMouseUp && points[6] == points[5])
+
+    // A coalesced burst and one dropped move must not trigger repeated taps.
+    phases.removeAll()
+    for _ in 0..<51 { swipe.scroll(at: center, down: true, time: 2, send: send) }
+    swipe.advance(at: 2.03) { phase, _ in
+        precondition(phase == .leftMouseDragged)
+        return false
+    }
+    precondition(phases == [.leftMouseDown])
+    swipe.advance(at: 2.06, send: send)
+    swipe.advance(at: 2.15, send: send)
+    precondition(phases == [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
+    precondition(swipe.deadline == nil)
+}
+
 for tty in sizes {
     for panel in panels {
         let l = Layout.fit(tty, panel, .zero)
@@ -127,12 +166,38 @@ for model in ["iPhone Xs", "iPhone SE (3rd generation)", "iPhone 17 Pro Max"] {
     }
     print("Validated \(model) chrome and button positions.")
 }
+// Ownership changes must switch the rendered toolbar and its hit regions together.
+for family in [DeviceFamily.phone, .tablet, .watch] {
+    for cols in [7, 8, 24, 48, 80] {
+        let pane = PaneSize(columns: cols, rows: 41)
+        for ios in [false, true] {
+            let visible = ios && family != .watch && cols >= 8
+            let layout = ToolbarAction.layout(pane, family: family, showsSwipeButtons: ios)
+            var hits = Set<ToolbarAction>()
+            for column in 0..<cols {
+                if let action = ToolbarAction.hit(pane, column: column, row: pane.toolbarRow,
+                                                  family: family, showsSwipeButtons: ios) {
+                    precondition((layout.column..<(layout.column + layout.columns)).contains(column))
+                    hits.insert(action)
+                }
+            }
+            for action in [ToolbarAction.swipeLeft, .swipeRight] {
+                precondition(hits.contains(action) == visible)
+                precondition(action.columns(in: cols, family: family, showsSwipeButtons: ios).isEmpty != visible)
+            }
+            let pixels = ToolbarAction.pixels(pane, placement: layout, pressed: nil, family: family, showsSwipeButtons: ios)
+            let highlighted = ToolbarAction.pixels(pane, placement: layout, pressed: .swipeLeft, family: family, showsSwipeButtons: ios)
+            precondition((pixels != highlighted) == visible)
+        }
+    }
+}
+
 for cols in 1...100 {
     let t = PaneSize(columns: cols, rows: 30)
     for col in 0..<cols {
         precondition(ToolbarAction.hit(t, column: col, row: t.toolbarRow - 1) == nil)
     }
-    for action in ToolbarAction.bottomActions(for: .phone) {
+    for action in ToolbarAction.bottomActions(for: .phone, columns: cols) {
         let span = action.columns(in: cols)
         precondition(cols < 4 ? span.isEmpty : !span.isEmpty && span.upperBound <= cols)
         for col in span {
@@ -274,6 +339,16 @@ for cellWidth in [8, 14, 21] {
     }
 }
 let themePane = PaneSize(columns: 80, rows: 40)
+for cols in [16, 48] {
+    let pane = PaneSize(columns: cols, rows: 41)
+    func hint(_ text: String) -> ToolbarMessage {
+        ToolbarMessage(text, in: pane, ink: ToolbarTheme.light.ink, compactBackground: ToolbarTheme.light.background)!
+    }
+    let left = hint("← Swipe left"), right = hint("Swipe right →")
+    precondition(left.overlaysPreview == (cols == 16) && left.overlaysPreview == right.overlaysPreview)
+    precondition(left.placement.row == (cols == 16 ? pane.toolbarRow - pane.buttonRows : 0))
+    precondition(left.pixels()! != right.pixels()!)
+}
 for cols in [8, 24, 80, 200] {
     let pane = PaneSize(columns: cols, rows: 36)
     let buttons = ToolbarAction.layout(pane, group: .zoom)
@@ -443,6 +518,12 @@ for second in 1...20 {
 }
 precondition(near(fastReceiver.deadline(after: 0, sharedMemory: false), 20 + frameBudget))
 precondition(!fastReceiver.reduceMotionFrames)
+var delayedReceiver = FramePacing()
+delayedReceiver.compressedFrame(started: 2, finished: 2.080, bytes: 24_000, scale: 1, acknowledged: true)
+precondition(near(delayedReceiver.deadline(after: 0, sharedMemory: false), 2.080))
+// A receipt by itself doesn't waive the bandwidth limit on a large frame.
+delayedReceiver.compressedFrame(started: 3, finished: 3.080, bytes: 500_000, scale: 1, acknowledged: true)
+precondition(delayedReceiver.deadline(after: 0, sharedMemory: false) > 3.080)
 var notified = FramePacing()
 notified.displayChanged()
 precondition(notified.shouldRender(surface: 10, seed: 5, at: 1))

@@ -6,7 +6,7 @@ func checkDeviceFamilies() throws {
     try checkPhysicalScreenSize()
     checkTerminalDisplayChanges()
     checkWatchZoom()
-    let actions = ToolbarAction.bottomActions(for: .watch)
+    let actions = ToolbarAction.bottomActions(for: .watch, columns: 80)
     precondition(actions == [.crown, .sideButton, .screenshot])
     precondition(ToolbarAction.crown.usage == 64 && ToolbarAction.sideButton.usage == 149)
     for count in 1...80 {

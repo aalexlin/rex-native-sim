@@ -44,7 +44,6 @@ struct FramePacing {
     mutating func compressedFrame(started: Double, finished: Double, bytes: Int, scale: Double, acknowledged: Bool) {
         let budget = Self.compressedInterval
         let elapsed = finished - started
-        let overrun = elapsed - budget
         if !acknowledged {
             bytesPerSecond = Self.defaultBytesPerSecond
         } else if bytes >= 32 * 1024 && elapsed > 0 {
@@ -55,7 +54,10 @@ struct FramePacing {
             bytesPerSecond += (observed - bytesPerSecond) * weight
         }
         let wireTime = Double(bytes) / bytesPerSecond
-        nextCompressedFrame = max(started + max(wireTime, budget), finished + min(max(0, overrun), budget))
+        // A receipt already paced this upload. Only add a cooldown when the
+        // terminal hasn't confirmed delivery and the PTY may still be buffering.
+        let cooldown = acknowledged ? 0 : min(max(0, elapsed - budget), budget)
+        nextCompressedFrame = max(started + max(wireTime, budget), finished + cooldown)
         let fullSizeCost = max(wireTime, elapsed) / (scale * scale)
         if fullSizeCost > 1.0 / 15 { reduceMotionFrames = true }
         if fullSizeCost < 1.0 / 24 { reduceMotionFrames = false }

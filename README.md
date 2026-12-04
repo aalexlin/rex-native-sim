@@ -42,6 +42,8 @@ rex do rex_sim_pick
 
 Search by device name or OS version and select a simulator. Rex starts it if needed. Click the screen to interact with the app, or press `Ctrl-P` to switch devices.
 
+When Rex on iOS controls an iPhone or iPad preview, tap ← or → in the bottom toolbar to swipe across the middle of the simulator screen. The arrows disappear when the Mac takes control. Clients watching the same pane share its toolbar.
+
 Click the screenshot button or press `Ctrl-S` to save a PNG to your Mac desktop.
 
 By default, iPhone, iPad, and Apple Watch previews use the dimensions reported by your monitor to match the physical size of the device screen. The Duo’s inner and outer screens are sized separately. If the device frame is too large for the pane, the preview scales down to fit. Enlarging the pane brings it back up to actual size. Use the zoom controls in the upper right to go larger. If physical dimensions are unavailable, the preview uses the device’s logical screen size, then falls back to fitting the pane.

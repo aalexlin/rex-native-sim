@@ -52,7 +52,11 @@ final class Viewer {
     private var animationSince = 0.0, nextPlacement = 0.0
     private var pixelMouse = false, focused = true, drag = false, possibleTap = false
     private var touchDown = CGPoint.zero, lastTouch = CGPoint.zero, anchor: CGPoint?
+    private var wheelSwipe = WheelSwipe()
+    private var pendingSwipe: ToolbarAction?
+    private var showsSwipeButtons = false
     private var message: String?, statusUntil = 0.0, nextFrame = 0.0
+    private var swipeHint = false
     private var connectingMessage: String?
     private var lastFrame: Data?, decoder = InputDecoder()
     private typealias Frame = (pixels: Data, bitmap: Layout, orientation: DeviceOrientation)
@@ -126,7 +130,7 @@ final class Viewer {
     }
     private func redrawToolbar() {
         func draw(_ cache: inout ToolbarImage, group: ToolbarGroup, firstID: Int) {
-            let placement = ToolbarAction.layout(tty, group: group, family: device.family)
+            let placement = ToolbarAction.layout(tty, group: group, family: device.family, showsSwipeButtons: showsSwipeButtons)
             guard placement.columns > 0, connectingMessage == nil || group == .devicePicker else {
                 Terminal.remove(cache.id)
                 cache = ToolbarImage()
@@ -143,7 +147,7 @@ final class Viewer {
             }
             let next = cache.id == firstID ? firstID + 1 : firstID
             if let pixels = ToolbarAction.pixels(tty, placement: placement, group: group, pressed: active, hovered: hovered, zoom: zoom,
-                                                theme: toolbarTheme, family: device.family),
+                                                theme: toolbarTheme, family: device.family, showsSwipeButtons: showsSwipeButtons),
                 Terminal.upload(pixels, placement, next, replacing: cache.id)
             {
                 cache = ToolbarImage(id: next, raster: placement.raster, columns: placement.columns, pressed: active, hovered: hovered,
@@ -177,7 +181,8 @@ final class Viewer {
     }
     private func redrawMessage() {
         guard let text = connectingMessage ?? message,
-              let label = ToolbarMessage(text, in: tty, ink: toolbarTheme.ink, centered: connectingMessage != nil) else {
+              let label = ToolbarMessage(text, in: tty, ink: toolbarTheme.ink, centered: connectingMessage != nil,
+                                         compactBackground: connectingMessage == nil && swipeHint ? toolbarTheme.background : nil) else {
             if messageImageID != 0 {
                 Terminal.remove(messageImageID)
                 Terminal.flush()
@@ -187,7 +192,8 @@ final class Viewer {
         }
         // base + 6 is reserved for the shared-memory probe.
         let next = messageImageID == base + 7 ? base + 8 : base + 7
-        if let pixels = label.pixels(), Terminal.upload(pixels, label.placement, next, replacing: messageImageID) {
+        if let pixels = label.pixels(), Terminal.upload(pixels, label.placement, next, replacing: messageImageID,
+                                                       zIndex: label.overlaysPreview ? 1 : 0) {
             messageImageID = next
         }
     }
@@ -223,6 +229,8 @@ final class Viewer {
         }
     }
     private func releaseTouch() {
+        pendingSwipe = nil
+        wheelSwipe.finish(send: sendWheelTouch)
         releaseButton()
         setHover(nil)
         if pressed != nil {
@@ -336,8 +344,9 @@ final class Viewer {
             return "Saved " + (destination.path as NSString).abbreviatingWithTildeInPath
         } catch { return "Could not save to Desktop: " + error.localizedDescription }
     }
-    private func status(_ text: String) {
-        statusUntil = now() + 4
+    private func status(_ text: String, swipeHint: Bool = false) {
+        self.swipeHint = swipeHint
+        statusUntil = now() + (swipeHint ? 1.5 : 4)
         guard text != message || messageImageID == 0 else { return }
         message = text
         redraws.insert(.message)
@@ -370,6 +379,9 @@ final class Viewer {
             qualityMenu = PreviewQualityMenu(tty)
             hoveredAction = nil
             redraws.insert(.qualityMenu)
+        case .swipeLeft, .swipeRight:
+            pendingSwipe = action
+            status(action == .swipeLeft ? "← Swipe left" : "Swipe right →", swipeHint: true)
         case .rotateLeft:
             releaseTouch()
             events.submit({ [device, orientation] in device.orientation(rotateLeftFrom: orientation) }) { [self] next in
@@ -390,7 +402,7 @@ final class Viewer {
         case .screenshot:
             events.submit({ [device, orientation, renderer] in
                 Self.screenshot(device: device, orientation: orientation, renderer: renderer)
-            }, then: status)
+            }, then: { [self] in status($0) })
         case .home, .lock, .crown, .sideButton:
             guard let code = action.usage else { return }
             events.submit({ [device] in device.pressButton(code: code) }) { [self] sent in
@@ -400,6 +412,9 @@ final class Viewer {
         }
         interacted()
         redraws.insert(.toolbar)
+    }
+    private func sendWheelTouch(_ phase: NSEvent.EventType, at point: CGPoint) -> Bool {
+        device.touch(phase, at: orientation.devicePoint(point))
     }
     private func mouse(_ button: Int, _ x: Int, _ y: Int, up: Bool) {
         guard tty.columns > 0, tty.rows > 0 else { return }
@@ -437,14 +452,21 @@ final class Viewer {
         }
         if button & 64 != 0 {
             let wheel = button & 3
-            if device.family == .watch, !up, !drag, held == nil, pressed == nil,
-               wheel < 2, layout.box.contains(p) {
+            guard !up, !drag, held == nil, pressed == nil, wheel < 2, layout.box.contains(p) else { return }
+            pendingSwipe = nil
+            if device.family == .watch {
                 if device.turnCrown(by: wheel == 0 ? -12 : 12) { interacted() }
                 else { status("Digital Crown unavailable") }
+            } else if let point = layout.touchPoint(p, clamp: false) {
+                let native = orientation.devicePoint(point)
+                let size = orientation.size(source)
+                guard chrome?.contains(native, landscape: size.width > size.height) != false else { return }
+                wheelSwipe.scroll(at: point, down: wheel == 1, time: now(), send: sendWheelTouch)
+                interacted()
             }
             return
         }
-        var hit = ToolbarAction.hit(tty, column: column, row: row, family: device.family)
+        var hit = ToolbarAction.hit(tty, column: column, row: row, family: device.family, showsSwipeButtons: showsSwipeButtons)
         if connectingMessage != nil, hit != .pickDevice { hit = nil }
         setToolbarHover(focused && (!moved || button & 3 == 3) ? hit : nil)
         let local = layout.screenPoint(p)
@@ -550,11 +572,25 @@ final class Viewer {
             if deferredInput.isEmpty { deferredInput = [] }
         }
     }
+    // Drain the input batch before starting another HID gesture. A newer arrow
+    // replaces the pending direction, and a screen press takes priority.
+    private func startPendingSwipe() {
+        guard let action = pendingSwipe, deferredInput.isEmpty, !events.busy else { return }
+        pendingSwipe = nil
+        events.submit({ [device, orientation] in
+            device.swipeHorizontally(left: action == .swipeLeft, orientation: orientation)
+        }) { [self] sent in
+            if !sent { status("Swipe unavailable") }
+            interacted()
+        }
+    }
     private func handleUserInput(_ event: InputEvent) {
         if case let .mouse(button, x, y, up) = event {
             mouse(button, x, y, up: up)
             return
         }
+        pendingSwipe = nil
+        wheelSwipe.finish(send: sendWheelTouch)
         closeQualityMenu()
         switch event {
         case .key(let key): keyboard(device.pressKey(key))
@@ -632,7 +668,25 @@ final class Viewer {
             }
         }
     }
+    private func updateSwipeButtons() {
+        pane?.readChanges()
+        let show = pane?.hasIOSOwner == true && device.family != .watch
+        guard show != showsSwipeButtons else { return }
+        showsSwipeButtons = show
+        releaseTouch()
+        hoveredAction = nil
+        discardDeferredMouse()
+        bottomToolbar.columns = 0
+        redraws.insert(.toolbar)
+        if !show && swipeHint {
+            message = nil
+            swipeHint = false
+            redraws.insert(.message)
+        }
+    }
+
     private func readInput() {
+        updateSwipeButtons()
         var bytes = [UInt8](repeating: 0, count: 1024)
         let count = read(STDIN_FILENO, &bytes, bytes.count)
         guard count > 0 else {
@@ -856,8 +910,10 @@ final class Viewer {
         if transfer != nil { nextFrame = now() + 1.0 / 60 }
         while stopping == 0 && selected == nil {
             try autoreleasepool {
+                updateSwipeButtons()
                 resize()
                 let time = now()
+                wheelSwipe.advance(at: time, send: sendWheelTouch)
                 if time >= checkDisplay {
                     checkDisplay = time + 2
                     refreshDisplay(at: time)
@@ -958,6 +1014,7 @@ final class Viewer {
                 }
                 replayInput()
                 guard stopping == 0 else { return }
+                startPendingSwipe()
                 redrawPendingUI()
                 let captureDeadline: Double
                 if let compressed {
@@ -966,6 +1023,7 @@ final class Viewer {
                     captureDeadline = transfer?.deadline ?? pacing.deadline(after: nextFrame, sharedMemory: sharedFrames)
                 }
                 var deadline = boot == nil ? min(checkDevice, captureDeadline) : checkDevice
+                if let wheelDeadline = wheelSwipe.deadline { deadline = min(deadline, wheelDeadline) }
                 if let transfer { deadline = min(deadline, transfer.deadline) }
                 if nextPlacement > 0 { deadline = min(deadline, nextPlacement) }
                 if message != nil { deadline = min(deadline, statusUntil) }
