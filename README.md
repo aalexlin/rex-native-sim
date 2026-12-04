@@ -2,15 +2,30 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Control iPhone, iPad, and Apple Watch simulators with your mouse and keyboard in the [Rex](https://www.superlogical.com/rex) terminal. Run a build or follow logs in one pane while testing on several devices side by side. The live preview supports up to 60 frames per second.
+Run Xcode’s iPhone, iPad, and Apple Watch simulators inside a [Rex](https://www.superlogical.com/rex) pane. Keep your build and logs beside the app on your Mac, or open the same pane on your iPhone or iPad to test it by touch.
+
+- **Native simulator preview.** A Swift process reads the simulator’s display directly from IOSurface and draws the device frame with Core Image. Mouse, keyboard, and touch input reach your existing app without adding an SDK.
+- **Lightweight build.** With Xcode installed, run `make` to build from source. All required frameworks and libraries ship with macOS or Xcode.
+- **Optimized for mobile.** Use Rex on your iPhone or iPad to tap and scroll inside the simulator preview. When your device controls the pane, two toolbar arrows let you swipe horizontally inside the app while keeping horizontal gestures available for switching Rex panes.
+- **Live previews run at up to 60 fps on Mac.**
 
 ![A Rex window with a terminal on the left, an iPad simulator in the middle, and iPhone and Apple Watch simulators stacked on the right](docs/media/rex-multi-device.png)
 
-## Performance demo
+## Control the simulator from your iPhone
+
+[![Returning to the simulator’s Home Screen in Rex on iOS and using the toolbar arrows to swipe between pages](docs/media/rex-ios-controls.webp)](docs/media/rex-ios-controls.mp4)
+
+[Watch the mobile controls demo (16 seconds, MP4)](docs/media/rex-ios-controls.mp4)
+
+## Performance
+
+The recording shows the same app switch in Xcode’s Simulator and in a Rex pane on the Mac. On mobile, the visible frame rate also depends on the connection and the Rex client.
 
 [![The same iPhone 17 switching apps in the Simulator window on the left and a Rex pane on the right](docs/media/simulator-preview.webp)](docs/media/simulator-preview.mp4)
 
 [Watch the full recording (22 seconds, MP4)](docs/media/simulator-preview.mp4)
+
+In a local input test, we alternated the two swipe arrows 40 times at eight taps per second, then tapped the simulator screen. Keeping only the latest pending swipe cut the time from sending that final tap to the app receiving it from 4.21 seconds to 108 milliseconds.
 
 ## Quick start
 
@@ -42,7 +57,7 @@ rex do rex_sim_pick
 
 Search by device name or OS version and select a simulator. Rex starts it if needed. Click the screen to interact with the app, or press `Ctrl-P` to switch devices.
 
-When Rex on iOS controls an iPhone or iPad preview, tap ← or → in the bottom toolbar to swipe across the middle of the simulator screen. The arrows disappear when the Mac takes control. Clients watching the same pane share its toolbar.
+On iPhone or iPad, tap **←** or **→** in the bottom toolbar to swipe across the middle of the simulator screen. Rapid arrow taps keep only the latest pending direction. Tapping the screen clears that pending swipe. The arrows disappear when the Mac takes control, and everyone viewing the pane sees the same toolbar.
 
 Click the screenshot button or press `Ctrl-S` to save a PNG to your Mac desktop.
 
@@ -93,9 +108,9 @@ The installer updates `~/.config/rex/init.lua` by default and honors `REX_CONFIG
 
 ## How it works
 
-The Rex device picker passes the selected simulator’s UDID to a Swift preview process. It reads the simulator screen from an IOSurface, composites the screen and device frame with Core Image, and draws the result in the pane using the Kitty graphics protocol. For input, it maps mouse positions in the pane to touch coordinates on the device. Everything runs locally and works with your existing app.
+The Rex device picker passes the selected simulator’s UDID to the Swift preview process on your Mac. It sends the composited frames to the pane using the Kitty graphics protocol and maps pointer positions back to touch coordinates on the simulator. When you connect from an iPhone or iPad, Rex carries the pane output and input between that device and your Mac.
 
-Shared-memory mode targets 60 frames per second. The compressed fallback is capped at 30. The tool uses private CoreSimulator and SimulatorKit interfaces, so Xcode updates may require changes. Tested devices include iPhone 17 Pro Max (iOS 26.3), iPad Pro 13-inch M5 (iPadOS 26.2), and Apple Watch Series 12 (watchOS 27.0).
+The tool uses private CoreSimulator and SimulatorKit interfaces, so Xcode updates may require changes. Tested devices include iPhone 17 Pro Max (iOS 26.3), iPad Pro 13-inch M5 (iPadOS 26.2), and Apple Watch Series 12 (watchOS 27.0).
 
 ## Build from source
 

@@ -2,15 +2,30 @@
 
 [English](README.md) · 简体中文
 
-在 [Rex](https://www.superlogical.com/rex) 终端里用鼠标和键盘直接操作 iPhone、iPad 和 Apple Watch 模拟器。你可以在一个分屏跑构建、看日志，在相邻分屏并排测试多台设备。模拟器操作流畅，实时预览最高支持 60 帧/秒。
+把 Xcode 的 iPhone、iPad 和 Apple Watch 模拟器放进 [Rex](https://www.superlogical.com/rex) 分屏。在 Mac 上，你可以一边看构建日志，一边操作旁边的 App。换到 iPhone 或 iPad，打开同一个分屏就能直接用手指测试。
+
+- **原生模拟器预览**。Swift 进程直接从 IOSurface 读取模拟器画面，用 Core Image 合成机身边框。现有 App 无需接入 SDK，即可响应鼠标、键盘和触摸输入。
+- **轻量构建**。装好 Xcode 后，运行 `make` 即可从源码编译。所需的框架和库均随 macOS 或 Xcode 提供。
+- **为移动端操作优化**。在 iPhone 或 iPad 上打开 Rex，即可在模拟器预览中点按和上下滚动。移动端接管分屏时，工具栏会显示左右箭头，用它们在 App 内横滑，手指横滑仍可用于切换 Rex 分屏。
+- **Mac 端实时预览最高可达 60 帧/秒。**
 
 ![同一 Rex 窗口中，终端位于左侧，iPad 模拟器居中，iPhone 和 Apple Watch 模拟器在右侧上下排列](docs/media/rex-multi-device.png)
 
-## 性能实测
+## 在 iPhone 上操作模拟器
+
+[![在 iOS 版 Rex 中返回模拟器主屏幕，再用工具栏箭头左右翻页](docs/media/rex-ios-controls.webp)](docs/media/rex-ios-controls.mp4)
+
+[观看手机操作演示（16 秒，MP4）](docs/media/rex-ios-controls.mp4)
+
+## 性能表现
+
+下面的录屏并排展示了同一次 App 切换在 Mac 上的 Xcode 模拟器窗口和 Rex 分屏中的效果。移动端实际看到的帧率还取决于连接状况和 Rex 客户端。
 
 [![同一台 iPhone 17 在模拟器窗口（左）和 Rex 分屏（右）中的 App 切换动画](docs/media/simulator-preview.webp)](docs/media/simulator-preview.mp4)
 
 [观看完整录屏（22 秒，MP4）](docs/media/simulator-preview.mp4)
+
+在一次本机输入测试中，我们以每秒 8 次的速度交替点按左右箭头 40 次，随即点按模拟器屏幕。改为只保留最后一个待执行的滑动后，从发出这次点按到模拟器内的 App 收到它，耗时从 4.21 秒降至 108 毫秒。
 
 ## 快速开始
 
@@ -42,7 +57,7 @@ rex do rex_sim_pick
 
 按设备名或系统版本搜索并选中一台模拟器，设备会按需开机。在预览中点按屏幕即可操作 App，按 `Ctrl-P` 可切换设备。
 
-用 iOS 版 Rex 接管 iPhone 或 iPad 预览时，底部会显示 ← 和 →，点按即可模拟左右滑动。Mac 接管后箭头会隐藏。多台设备同时观看同一分屏时共用这套工具栏。
+在 iPhone 或 iPad 上，点底部工具栏的 **←** 或 **→**，即可在模拟器屏幕中央左右滑动。连续点箭头时，只保留最后一个待执行的方向。直接点屏幕会取消这次待执行的滑动。Mac 接管后箭头会隐藏，所有观看同一分屏的设备共用这套工具栏。
 
 点击截图按钮或按 `Ctrl-S`，PNG 截图会保存到 Mac 桌面。
 
@@ -93,9 +108,9 @@ installer=$(curl -fsSL https://github.com/aalexlin/rex-native-sim/releases/lates
 
 ## 工作原理
 
-Rex 设备选择器将所选设备的 UDID 交给 Swift 预览进程。进程从模拟器的 IOSurface 读取画面，用 Core Image 合成屏幕与机身，再通过 Kitty 图形协议绘制到分屏。输入沿相反方向传递，鼠标位置会换算为设备屏幕上的触摸坐标。整个过程在本机完成，无需修改 App。
+Rex 设备选择器将所选设备的 UDID 交给 Mac 上的 Swift 预览进程。进程通过 Kitty 图形协议把合成后的画面绘制到分屏，并将指针位置换算为模拟器屏幕上的触摸坐标。从移动端连接时，Rex 负责在 iPhone 或 iPad 与 Mac 之间传输画面和输入。
 
-共享内存模式以每秒 60 帧为采样目标，回退到压缩传输时上限为每秒 30 帧。项目使用 CoreSimulator 和 SimulatorKit 私有接口，升级 Xcode 后可能需要适配。已验证的设备包括 iPhone 17 Pro Max（iOS 26.3）、iPad Pro 13 英寸 M5（iPadOS 26.2）和 Apple Watch Series 12（watchOS 27.0）。
+项目使用 CoreSimulator 和 SimulatorKit 私有接口，升级 Xcode 后可能需要适配。已验证的设备包括 iPhone 17 Pro Max（iOS 26.3）、iPad Pro 13 英寸 M5（iPadOS 26.2）和 Apple Watch Series 12（watchOS 27.0）。
 
 ## 从源码构建
 
