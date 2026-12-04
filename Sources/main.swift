@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-let toolVersion = "0.1.1"
+let toolVersion = "0.1.2"
 let updateUsage = "Usage: rex-native-sim update [--offline RELEASE_DIRECTORY]"
 let help = """
 Usage: rex-native-sim [booted-device-UDID-or-name] | --list | --version
